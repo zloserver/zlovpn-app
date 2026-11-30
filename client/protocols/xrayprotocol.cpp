@@ -16,6 +16,26 @@ XrayProtocol::XrayProtocol(const QJsonObject &configuration, QObject *parent) : 
     m_vpnGateway = amnezia::protocols::xray::defaultLocalAddr;
     m_vpnLocalAddress = amnezia::protocols::xray::defaultLocalAddr;
     m_t2sProcess = IpcClient::InterfaceTun2Socks();
+
+    connect(&m_xrayProcess, &QProcess::readyReadStandardOutput, this, [this]() {
+#ifdef QT_DEBUG
+        qDebug().noquote() << "xray:" << m_xrayProcess.readAllStandardOutput();
+#endif
+    });
+
+    connect(&m_xrayProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int exitCode, QProcess::ExitStatus exitStatus) {
+                qInfo() << "Xray exited, code:" << exitCode << "status:" << exitStatus;
+                setConnectionState(Vpn::ConnectionState::Disconnected);
+                if (exitStatus != QProcess::NormalExit) {
+                    emit protocolError(amnezia::ErrorCode::XrayExecutableCrashed);
+                    stop();
+                }
+                if (exitCode != 0) {
+                    emit protocolError(amnezia::ErrorCode::InternalError);
+                    stop();
+                }
+            });
 }
 
 XrayProtocol::~XrayProtocol() {
@@ -25,9 +45,11 @@ XrayProtocol::~XrayProtocol() {
 }
 
 ErrorCode XrayProtocol::start() {
-    qDebug().noquote() << "XrayProtocol xrayExecPath():" << xrayExecPath();
+    const QString program = xrayExecPath();
+    qInfo() << "Starting Xray:" << program;
 
-    if (!QFileInfo::exists(xrayExecPath())) {
+    if (!QFileInfo::exists(program)) {
+        qWarning() << "Xray executable not found:" << program;
         setLastError(ErrorCode::XrayExecutableMissing);
         return lastError();
     }
@@ -47,37 +69,18 @@ ErrorCode XrayProtocol::start() {
 
     QStringList args = QStringList() << "-c" << m_xrayCfgFile.fileName() << "-format=json";
 
-    qDebug().noquote() << "XrayProtocol::start()" << xrayExecPath() << args.join(" ");
-
     m_xrayProcess.setProcessChannelMode(QProcess::MergedChannels);
 
-    m_xrayProcess.setProgram(xrayExecPath());
+    m_xrayProcess.setProgram(program);
     m_xrayProcess.setArguments(args);
 
-    connect(&m_xrayProcess, &QProcess::readyReadStandardOutput, this, [this]() {
-#ifdef QT_DEBUG
-        qDebug().noquote() << "xray:" << m_xrayProcess.readAllStandardOutput();
-#endif
-    });
-
-    connect(&m_xrayProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this](int exitCode, QProcess::ExitStatus exitStatus) {
-                qDebug().noquote() << "XrayProtocol finished, exitCode, exitStatus" << exitCode << exitStatus;
-                setConnectionState(Vpn::ConnectionState::Disconnected);
-                if (exitStatus != QProcess::NormalExit) {
-                    emit protocolError(amnezia::ErrorCode::XrayExecutableCrashed);
-                    stop();
-                }
-                if (exitCode != 0) {
-                    emit protocolError(amnezia::ErrorCode::InternalError);
-                    stop();
-                }
-            });
-
     m_xrayProcess.start();
-    m_xrayProcess.waitForStarted();
+    if (!m_xrayProcess.waitForStarted()) {
+        qWarning() << "Failed to start Xray:" << program << m_xrayProcess.error() << m_xrayProcess.errorString();
+    }
 
     if (m_xrayProcess.state() == QProcess::ProcessState::Running) {
+        qInfo() << "Xray started, PID:" << m_xrayProcess.processId();
         setConnectionState(Vpn::ConnectionState::Connecting);
         QThread::msleep(1000);
         return startTun2Sock();

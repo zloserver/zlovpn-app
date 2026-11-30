@@ -16,10 +16,13 @@ IpcServerProcess::IpcServerProcess(QObject *parent) :
     connect(m_process.data(), &QProcess::started, this, &IpcServerProcess::started);
     connect(m_process.data(), &QProcess::stateChanged, this, &IpcServerProcess::stateChanged);
 
-    connect(m_process.data(), &QProcess::errorOccurred, [&](QProcess::ProcessError error){
-        qDebug() << "IpcServerProcess errorOccurred " << error;
+    connect(m_process.data(), &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        qWarning() << "VPN helper process error:" << m_process->program() << error << m_process->errorString();
     });
-
+    connect(m_process.data(), QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int exitCode, QProcess::ExitStatus exitStatus) {
+                qInfo() << "VPN helper exited:" << m_process->program() << "code:" << exitCode << "status:" << exitStatus;
+            });
 }
 
 IpcServerProcess::~IpcServerProcess()
@@ -33,11 +36,14 @@ void IpcServerProcess::start()
         qDebug() << "IpcServerProcess failed to start, program is empty";
     }
 
+    qInfo() << "Starting VPN helper:" << m_process->program();
     Utils::killProcessByName(m_process->program());
     m_process->start();
-    qDebug() << "IpcServerProcess started, " << m_process->program() << m_process->arguments();
-
-    m_process->waitForStarted();
+    if (m_process->waitForStarted()) {
+        qInfo() << "VPN helper started:" << m_process->program() << "PID:" << m_process->processId();
+    } else if (m_process->error() == QProcess::Timedout) {
+        qWarning() << "Timed out starting VPN helper:" << m_process->program() << m_process->errorString();
+    }
 }
 
 void IpcServerProcess::close()
