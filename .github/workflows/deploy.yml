@@ -154,6 +154,7 @@ jobs:
   # ------------------------------------------------------
 
   Build-iOS:
+    if: github.ref_name != 'codex/test-windows-xray'
     runs-on: macos-15
 
     env:
@@ -272,6 +273,7 @@ jobs:
   # ------------------------------------------------------
 
   Build-MacOS:
+    if: github.ref_name != 'codex/test-windows-xray'
     runs-on: macos-15
 
     env:
@@ -394,6 +396,7 @@ jobs:
   # ------------------------------------------------------
 
   Build-Android:
+    if: github.ref_name != 'codex/test-windows-xray'
     runs-on: ubuntu-latest
 
     env:
