@@ -18,6 +18,7 @@ public:
 
     static bool init(bool isServiceLogger);
     static void deInit();
+    static void write(QtMsgType type, const QString &message);
 
     static bool setServiceLogsEnabled(bool enabled);
 

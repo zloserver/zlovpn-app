@@ -2,6 +2,7 @@
 
 #include "containers/containers_defs.h"
 #include "core/networkUtilities.h"
+#include "logger.h"
 #include "utilities.h"
 
 #include <QCryptographicHash>
@@ -25,7 +26,9 @@ XrayProtocol::XrayProtocol(const QJsonObject &configuration, QObject *parent) : 
 
     connect(&m_xrayProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int exitCode, QProcess::ExitStatus exitStatus) {
-                qInfo() << "Xray exited, code:" << exitCode << "status:" << exitStatus;
+                Logger::write(QtInfoMsg, QString("Xray exited, code: %1, status: %2")
+                                            .arg(exitCode)
+                                            .arg(exitStatus == QProcess::NormalExit ? "normal" : "crashed"));
                 setConnectionState(Vpn::ConnectionState::Disconnected);
                 if (exitStatus != QProcess::NormalExit) {
                     emit protocolError(amnezia::ErrorCode::XrayExecutableCrashed);
@@ -46,10 +49,10 @@ XrayProtocol::~XrayProtocol() {
 
 ErrorCode XrayProtocol::start() {
     const QString program = xrayExecPath();
-    qInfo() << "Starting Xray:" << program;
+    Logger::write(QtInfoMsg, QString("Starting Xray: %1").arg(program));
 
     if (!QFileInfo::exists(program)) {
-        qWarning() << "Xray executable not found:" << program;
+        Logger::write(QtWarningMsg, QString("Xray executable not found: %1").arg(program));
         setLastError(ErrorCode::XrayExecutableMissing);
         return lastError();
     }
@@ -76,11 +79,14 @@ ErrorCode XrayProtocol::start() {
 
     m_xrayProcess.start();
     if (!m_xrayProcess.waitForStarted()) {
-        qWarning() << "Failed to start Xray:" << program << m_xrayProcess.error() << m_xrayProcess.errorString();
+        Logger::write(QtWarningMsg, QString("Failed to start Xray: %1, process error %2: %3")
+                                        .arg(program)
+                                        .arg(m_xrayProcess.error())
+                                        .arg(m_xrayProcess.errorString()));
     }
 
     if (m_xrayProcess.state() == QProcess::ProcessState::Running) {
-        qInfo() << "Xray started, PID:" << m_xrayProcess.processId();
+        Logger::write(QtInfoMsg, QString("Xray started, PID: %1").arg(m_xrayProcess.processId()));
         setConnectionState(Vpn::ConnectionState::Connecting);
         QThread::msleep(1000);
         return startTun2Sock();

@@ -63,7 +63,12 @@ bool Logger::init(bool isServiceLogger)
         return false;
     }
 
-    m_file.setFileName(appDir.filePath(logFileName));
+    const QString logFilePath = appDir.filePath(logFileName);
+    if (m_file.isOpen()) {
+        return m_file.fileName() == logFilePath;
+    }
+
+    m_file.setFileName(logFilePath);
     if (!m_file.open(QIODevice::Append)) {
         qWarning() << "Cannot open log file:" << logFileName;
         return false;
@@ -92,6 +97,13 @@ void Logger::deInit()
     qSetMessagePattern("%{message}");
     m_textStream.setDevice(nullptr);
     m_file.close();
+}
+
+void Logger::write(QtMsgType type, const QString &message)
+{
+    if (m_file.isOpen()) {
+        debugMessageHandler(type, QMessageLogContext(), message);
+    }
 }
 
 bool Logger::setServiceLogsEnabled(bool enabled)
