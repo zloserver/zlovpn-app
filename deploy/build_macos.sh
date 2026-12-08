@@ -105,15 +105,19 @@ rm -rf $TMP_DIR $DMG_FILENAME
 mkdir -p $TMP_DIR
 cp -R $BUNDLE_DIR $TMP_DIR/
 
-create-dmg \
---volname "ZloVPN" \
---volicon $DEPLOY_DATA_DIR/dmg_icon.icns \
---background $DEPLOY_DATA_DIR/dmg_background.png \
---window-size 660 400 \
---icon "ZloVPN.app" 180 170 \
---app-drop-link 480 170 \
---icon-size 96 \
-$DMG_FILENAME $TMP_DIR/
+dmg_args=(
+  --volname "ZloVPN"
+  --volicon "$DEPLOY_DATA_DIR/dmg_icon.icns"
+  --background "$DEPLOY_DATA_DIR/dmg_background.png"
+  --window-size 660 400
+  --icon "ZloVPN.app" 180 170
+  --app-drop-link 480 170
+  --icon-size 96
+)
+if [ "${DMG_SKIP_FINDER:-0}" = 1 ]; then
+  dmg_args+=(--skip-jenkins)
+fi
+create-dmg "${dmg_args[@]}" "$DMG_FILENAME" "$TMP_DIR/"
 
 rm -rf $TMP_DIR
 
