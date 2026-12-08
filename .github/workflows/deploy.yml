@@ -177,6 +177,17 @@ jobs:
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
+      - name: "Select local Qt on Mac mini"
+        if: runner.environment == 'self-hosted'
+        run: |
+          qt_root="$HOME/Qt/$QT_VERSION"
+          if [ ! -x "$qt_root/ios/bin/qt-cmake" ] || [ ! -x "$qt_root/macos/bin/qmake" ]; then
+            echo "::error::Install the prepared macOS and iOS Qt SDKs in $qt_root"
+            exit 1
+          fi
+          "$qt_root/ios/bin/qmake" -query QT_VERSION
+          echo "QT_SDK_ROOT=$qt_root" >> "$GITHUB_ENV"
+
       - name: "Set up Python on Mac mini"
         if: runner.environment == 'self-hosted'
         run: |
@@ -184,6 +195,7 @@ jobs:
           echo "$RUNNER_TEMP/ios-python/bin" >> "$GITHUB_PATH"
 
       - name: "Install desktop Qt"
+        if: runner.environment == 'github-hosted'
         uses: jurplel/install-qt-action@v4.1.1
         with:
           version: ${{ env.QT_VERSION }}
@@ -192,11 +204,11 @@ jobs:
           modules: "qtremoteobjects qt5compat qtshadertools qtmultimedia"
           arch: "clang_64"
           dir: ${{ runner.temp }}
-          setup-python: ${{ runner.environment == 'github-hosted' }}
           set-env: "true"
           extra: "--base ${{ env.QT_MIRROR }}"
 
       - name: "Install iOS Qt"
+        if: runner.environment == 'github-hosted'
         uses: jurplel/install-qt-action@v4.1.1
         with:
           version: ${{ env.QT_VERSION }}
@@ -204,7 +216,6 @@ jobs:
           target: "ios"
           modules: "qtremoteobjects qt5compat qtshadertools qtmultimedia"
           dir: ${{ runner.temp }}
-          setup-python: ${{ runner.environment == 'github-hosted' }}
           set-env: "true"
           extra: "--external 7z --base ${{ env.QT_MIRROR }}"
 
@@ -232,8 +243,9 @@ jobs:
       - name: "Build project"
         run: |
           git submodule update --init --recursive
-          export QT_BIN_DIR="${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/ios/bin"
-          export QT_MACOS_ROOT_DIR="${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/macos"
+          qt_root="${QT_SDK_ROOT:-$RUNNER_TEMP/Qt/$QT_VERSION}"
+          export QT_BIN_DIR="$qt_root/ios/bin"
+          export QT_MACOS_ROOT_DIR="$qt_root/macos"
           sh deploy/build_ios.sh
         env:
           IOS_SIGNING_CERT_BASE64: ${{ secrets.IOS_SIGNING_CERT_BASE64 }}
