@@ -4320,6 +4320,11 @@ and will not be shared or disclosed to the Amnezia or any third parties</source>
         <translation>Ошибка пула VPN: нет доступных адресов</translation>
     </message>
     <message>
+        <location filename="../core/errorstrings.cpp" line="51"/>
+        <source>The Xray profile needs an available local SOCKS port without authentication</source>
+        <translation>Для профиля Xray нужен свободный локальный порт SOCKS без аутентификации</translation>
+    </message>
+    <message>
         <location filename="../core/errorstrings.cpp" line="55"/>
         <source>VPN connection error</source>
         <translation>Ошибка VPN-соединения</translation>

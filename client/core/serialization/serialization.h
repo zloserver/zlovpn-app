@@ -42,6 +42,7 @@ namespace amnezia::serialization
 
     namespace outbounds
     {
+        QString PrimaryServerAddress(const QJsonObject &config);
         QJsonObject GenerateFreedomOUT(const QString &domainStrategy, const QString &redirect);
         QJsonObject GenerateBlackHoleOUT(bool useHTTP);
         QJsonObject GenerateShadowSocksOUT(const QList<ShadowSocksServerObject> &servers);

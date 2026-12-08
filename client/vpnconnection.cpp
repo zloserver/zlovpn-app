@@ -312,9 +312,10 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
 
     createProtocolConnections();
 
-    ErrorCode errorCode = m_vpnProtocol.data()->start();
-    if (errorCode != ErrorCode::NoError)
-        emit connectionStateChanged(Vpn::ConnectionState::Error);
+    const ErrorCode errorCode = m_vpnProtocol->start();
+    if (errorCode != ErrorCode::NoError && m_vpnProtocol->connectionState() != Vpn::ConnectionState::Error) {
+        m_vpnProtocol->setLastError(errorCode);
+    }
 }
 
 void VpnConnection::createProtocolConnections() {

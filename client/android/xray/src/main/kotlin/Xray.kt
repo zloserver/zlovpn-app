@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.VpnService.Builder
 import java.io.File
 import java.io.IOException
+import java.net.Inet6Address
+import java.net.InetAddress
 import go.Seq
 import com.zloserver.vpn.protocol.BadConfigException
 import com.zloserver.vpn.protocol.Protocol
@@ -56,26 +58,22 @@ class Xray : Protocol() {
         val xrayJsonConfig = config.optJSONObject("xray_config_data")
             ?: config.optJSONObject("ssxray_config_data")
             ?: throw BadConfigException("config_data not found")
-        val xrayConfig = parseConfig(config, xrayJsonConfig)
+        val hostName = config.getString("hostName")
+        val remoteAddress = parseInetAddress(hostName)
+        val xrayConfig = parseConfig(config, xrayJsonConfig, remoteAddress)
 
         (xrayJsonConfig.optJSONObject("log") ?: JSONObject().also { xrayJsonConfig.put("log", it) })
             .put("loglevel", "warning")
             .put("access", "none") // disable access log
 
-        var xrayJsonConfigString = xrayJsonConfig.toString()
-        config.getString("hostName").let { hostName ->
-            val ipAddress = parseInetAddress(hostName).ip
-            if (hostName != ipAddress) {
-                xrayJsonConfigString = xrayJsonConfigString.replace(hostName, ipAddress)
-            }
-        }
+        replaceOutboundAddress(xrayJsonConfig, hostName, remoteAddress.ip)
 
-        start(xrayConfig, xrayJsonConfigString, vpnBuilder, protect)
+        start(xrayConfig, xrayJsonConfig.toString(), vpnBuilder, protect)
         state.value = CONNECTED
         isRunning = true
     }
 
-    private fun parseConfig(config: JSONObject, xrayJsonConfig: JSONObject): XrayConfig {
+    private fun parseConfig(config: JSONObject, xrayJsonConfig: JSONObject, remoteAddress: InetAddress): XrayConfig {
         return XrayConfig.build {
             addAddress(XrayConfig.DEFAULT_IPV4_ADDRESS)
 
@@ -89,9 +87,7 @@ class Xray : Protocol() {
 
             addRoute(InetNetwork("0.0.0.0", 0))
             addRoute(InetNetwork("2000::0", 3))
-            config.getString("hostName").let {
-                excludeRoute(InetNetwork(it, 32))
-            }
+            excludeRoute(InetNetwork(remoteAddress, if (remoteAddress is Inet6Address) 128 else 32))
 
             config.optString("mtu").let {
                 if (it.isNotBlank()) setMtu(it.toInt())
@@ -175,6 +171,27 @@ class Xray : Protocol() {
 
     companion object {
         val instance: Xray by lazy { Xray() }
+    }
+}
+
+private fun replaceOutboundAddress(config: JSONObject, hostName: String, ipAddress: String) {
+    if (hostName == ipAddress) return
+
+    val outbounds = config.optJSONArray("outbounds") ?: return
+    for (index in 0 until outbounds.length()) {
+        val settings = outbounds.optJSONObject(index)?.optJSONObject("settings") ?: continue
+        if (settings.optString("address") == hostName) {
+            settings.put("address", ipAddress)
+        }
+        for (key in listOf("vnext", "servers")) {
+            val servers = settings.optJSONArray(key) ?: continue
+            for (serverIndex in 0 until servers.length()) {
+                val server = servers.optJSONObject(serverIndex) ?: continue
+                if (server.optString("address") == hostName) {
+                    server.put("address", ipAddress)
+                }
+            }
+        }
     }
 }
 

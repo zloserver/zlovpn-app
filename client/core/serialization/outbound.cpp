@@ -31,6 +31,7 @@
 // along with this file. If not, see <https://www.gnu.org/licenses/>.
 
 #include <QString>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include "3rd/QJsonStruct/QJsonIO.hpp"
@@ -39,6 +40,28 @@
 
 namespace amnezia::serialization::outbounds
 {
+QString PrimaryServerAddress(const QJsonObject &config)
+{
+    const QJsonArray outbounds = config.value("outbounds").toArray();
+    for (const QJsonValue &item : outbounds) {
+        const QJsonObject settings = item.toObject().value("settings").toObject();
+        const QString address = settings.value("address").toString();
+        if (!address.isEmpty()) {
+            return address;
+        }
+        for (const QString &key : {QStringLiteral("vnext"), QStringLiteral("servers")}) {
+            const QJsonArray servers = settings.value(key).toArray();
+            for (const QJsonValue &server : servers) {
+                const QString serverAddress = server.toObject().value("address").toString();
+                if (!serverAddress.isEmpty()) {
+                    return serverAddress;
+                }
+            }
+        }
+    }
+    return {};
+}
+
 QJsonObject GenerateFreedomOUT(const QString &domainStrategy, const QString &redirect)
 {
     QJsonObject root;

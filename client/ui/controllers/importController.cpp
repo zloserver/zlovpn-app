@@ -469,11 +469,11 @@ QJsonObject ImportController::extractWireGuardConfig(const QString &data)
 
 QJsonObject ImportController::extractXrayConfig(const QString &data, const QString &description)
 {
-    QJsonParseError parserErr;
-    QJsonDocument jsonConf = QJsonDocument::fromJson(data.toLocal8Bit(), &parserErr);
+    const QJsonDocument jsonConf = QJsonDocument::fromJson(data.toUtf8());
+    if (!jsonConf.isObject()) {
+        return {};
+    }
 
-    QJsonObject xrayVpnConfig;
-    xrayVpnConfig[config_key::config] = jsonConf.toJson().constData();
     QJsonObject lastConfig;
     lastConfig[config_key::last_config] = jsonConf.toJson().constData();
     lastConfig[config_key::isThirdPartyConfig] = true;
@@ -490,14 +490,6 @@ QJsonObject ImportController::extractXrayConfig(const QString &data, const QStri
     QJsonArray arr;
     arr.push_back(containers);
 
-    QString hostName;
-
-    const static QRegularExpression hostNameRegExp("\"address\":\\s*\"([^\"]+)");
-    QRegularExpressionMatch hostNameMatch = hostNameRegExp.match(data);
-    if (hostNameMatch.hasMatch()) {
-        hostName = hostNameMatch.captured(1);
-    }
-
     QJsonObject config;
     config[config_key::containers] = arr;
 
@@ -511,7 +503,7 @@ QJsonObject ImportController::extractXrayConfig(const QString &data, const QStri
     } else {
         config[config_key::description] = description;
     }
-    config[config_key::hostName] = hostName;
+    config[config_key::hostName] = amnezia::serialization::outbounds::PrimaryServerAddress(jsonConf.object());
 
     return config;
 }

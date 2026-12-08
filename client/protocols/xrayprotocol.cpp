@@ -5,10 +5,146 @@
 #include "utilities.h"
 
 #include <QCryptographicHash>
+#include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
 
+namespace {
+bool includesPort(const QJsonValue &value, int port) {
+    if (value.isDouble()) {
+        return value.toInt() == port;
+    }
+
+    for (QString range : value.toString().split(',')) {
+        range = range.trimmed();
+        if (range.startsWith("env:")) {
+            const QString name = range.mid(4);
+            const QByteArray key = name.toUtf8();
+            const QByteArray alternateKey = name.trimmed().toUpper().replace('.', '_').toUtf8();
+            range = qEnvironmentVariable(key.constData(), qEnvironmentVariable(alternateKey.constData()));
+        }
+        const qsizetype separator = range.indexOf('-');
+        bool validStart = false;
+        bool validEnd = false;
+        if (separator < 0) {
+            if (range.toUShort(&validStart) == port && validStart) {
+                return true;
+            }
+        } else {
+            const auto first = range.left(separator).toUShort(&validStart);
+            const auto last = range.mid(separator + 1).toUShort(&validEnd);
+            if (validStart && validEnd && first <= port && port <= last) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool isUdpOnlyInbound(const QString &protocol, const QJsonObject &settings) {
+    if (protocol != "dokodemo-door" && protocol != "tunnel" && protocol != "shadowsocks") {
+        return false;
+    }
+    const QJsonValue network = settings.value("network");
+    if (network.isArray()) {
+        const QJsonArray networks = network.toArray();
+        return networks.size() == 1 && networks.first().toString().compare("udp", Qt::CaseInsensitive) == 0;
+    }
+    return network.toString().compare("udp", Qt::CaseInsensitive) == 0;
+}
+
+bool prepareDesktopSocksInbound(QJsonObject &config, int localPort) {
+    QJsonArray inbounds = config.value("inbounds").toArray();
+    qsizetype candidate = -1;
+    bool candidateIsIPv4 = false;
+    bool hasDesktopInbound = false;
+    for (qsizetype i = 0; i < inbounds.size(); ++i) {
+        const QJsonObject inbound = inbounds.at(i).toObject();
+        const QString protocol = inbound.value("protocol").toString().toLower();
+        const QJsonObject settings = inbound.value("settings").toObject();
+        if (isUdpOnlyInbound(protocol, settings)) {
+            continue;
+        }
+        const QJsonObject stream = inbound.value("streamSettings").toObject();
+        const QString transport = stream.value("network").toString().toLower();
+        const QString security = stream.value("security").toString().toLower();
+        const bool plainTcp = (transport.isEmpty() || transport == "tcp" || transport == "raw") &&
+                              (security.isEmpty() || security == "none");
+        const bool acceptsTun2Socks = (protocol == "socks" || protocol == "mixed") &&
+                                      settings.value("auth").toString() != "password" && plainTcp;
+        const QString listen = inbound.value("listen").toString();
+        const QHostAddress address(listen);
+        const bool wildcard = listen.isEmpty() || address == QHostAddress::AnyIPv4 || address == QHostAddress::AnyIPv6;
+        const bool listensOnDesktopIPv4 = wildcard || listen == "localhost" ||
+                address.isEqual(QHostAddress::LocalHost, QHostAddress::ConvertV4MappedToIPv4);
+        const bool usesDesktopPort = includesPort(inbound.value("port"), localPort);
+
+        if (usesDesktopPort && listensOnDesktopIPv4) {
+            if (!acceptsTun2Socks || hasDesktopInbound) {
+                return false;
+            }
+            hasDesktopInbound = true;
+        } else if (acceptsTun2Socks && (listensOnDesktopIPv4 || address.isLoopback()) &&
+                   (candidate < 0 || (listensOnDesktopIPv4 && !candidateIsIPv4))) {
+            candidate = i;
+            candidateIsIPv4 = listensOnDesktopIPv4;
+        }
+    }
+    if (hasDesktopInbound) {
+        return true;
+    }
+    if (candidate < 0) {
+        return false;
+    }
+
+    // The desktop tun2socks service connects to this local endpoint.
+    QJsonObject inbound = inbounds.at(candidate).toObject();
+    inbound.insert("listen", "127.0.0.1");
+    inbound.insert("port", localPort);
+    inbounds.replace(candidate, inbound);
+    config.insert("inbounds", inbounds);
+    return true;
+}
+
+QJsonObject prepareDesktopXrayConfig(QJsonObject config, const QString &remoteHost, const QString &remoteAddress, int localPort) {
+    if (!remoteHost.isEmpty() && !remoteAddress.isEmpty() && remoteHost != remoteAddress) {
+        QJsonArray outbounds = config.value("outbounds").toArray();
+        for (qsizetype i = 0; i < outbounds.size(); ++i) {
+            QJsonObject outbound = outbounds.at(i).toObject();
+            QJsonObject settings = outbound.value("settings").toObject();
+            bool changed = settings.value("address").toString() == remoteHost;
+            if (changed) {
+                settings.insert("address", remoteAddress);
+            }
+            for (const QString &key : {QStringLiteral("vnext"), QStringLiteral("servers")}) {
+                QJsonArray servers = settings.value(key).toArray();
+                for (qsizetype j = 0; j < servers.size(); ++j) {
+                    QJsonObject server = servers.at(j).toObject();
+                    if (server.value("address").toString() != remoteHost) {
+                        continue;
+                    }
+                    server.insert("address", remoteAddress);
+                    servers.replace(j, server);
+                    settings.insert(key, servers);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                outbound.insert("settings", settings);
+                outbounds.replace(i, outbound);
+            }
+        }
+        config.insert("outbounds", outbounds);
+    }
+
+    if (!prepareDesktopSocksInbound(config, localPort)) {
+        return {};
+    }
+    return config;
+}
+}
 
 XrayProtocol::XrayProtocol(const QJsonObject &configuration, QObject *parent) : VpnProtocol(configuration, parent) {
     readXrayConfiguration(configuration);
@@ -32,6 +168,12 @@ ErrorCode XrayProtocol::start() {
         return lastError();
     }
 
+    const QJsonObject config = prepareDesktopXrayConfig(m_xrayConfig, m_remoteHost, m_remoteAddress, m_localPort);
+    if (config.isEmpty()) {
+        qWarning() << "Xray profile has no compatible SOCKS listener for tun2socks at 127.0.0.1:" << m_localPort;
+        return ErrorCode::XraySocksInboundUnavailable;
+    }
+
     if (Utils::processIsRunning(Utils::executable(xrayExecPath(), true))) {
         Utils::killProcessByName(Utils::executable(xrayExecPath(), true));
     }
@@ -40,9 +182,7 @@ ErrorCode XrayProtocol::start() {
     m_xrayCfgFile.setAutoRemove(false);
 #endif
     m_xrayCfgFile.open();
-    QString config = QJsonDocument(m_xrayConfig).toJson();
-    config.replace(m_remoteHost, m_remoteAddress);
-    m_xrayCfgFile.write(config.toUtf8());
+    m_xrayCfgFile.write(QJsonDocument(config).toJson());
     m_xrayCfgFile.close();
 
     QStringList args = QStringList() << "-c" << m_xrayCfgFile.fileName() << "-format=json";

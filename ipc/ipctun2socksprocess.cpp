@@ -27,7 +27,8 @@ void IpcProcessTun2Socks::start()
     QString process = amnezia::permittedProcessPath(static_cast<amnezia::PermittedProcess>(amnezia::PermittedProcess::Tun2Socks));
     qDebug() << "Starting: " << process;
     m_t2sProcess->setProgram(process);
-    QString XrayConStr = "socks5://127.0.0.1:10833";
+    const QString XrayConStr =
+            QStringLiteral("socks5://127.0.0.1:%1").arg(QString::fromLatin1(amnezia::protocols::xray::defaultLocalProxyPort));
 
 #ifdef Q_OS_WIN
     QStringList arguments({"-device", "tun://tun3", "-proxy", XrayConStr, "-tun-post-up",

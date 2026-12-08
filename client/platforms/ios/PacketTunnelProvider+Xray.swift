@@ -5,6 +5,7 @@ enum XrayErrors: Error {
     case noXrayConfig
     case xrayConfigIsWrong
     case cantSaveXrayConfig
+    case cantStartXray
     case cantParseListenAndPort
     case cantSaveHevSocksConfig
 }
@@ -159,7 +160,7 @@ extension PacketTunnelProvider {
 
     func stopXray(completionHandler: () -> Void) {
         Socks5Tunnel.quit()
-        LibXrayStopXray()
+        free(LibXrayStopXray())
         completionHandler()
     }
 
@@ -172,9 +173,17 @@ extension PacketTunnelProvider {
             return
         }
 
-        LibXrayRunXray(nil,
-                       path,
-                       Int64.max)
+        guard let result = LibXrayRunXray(nil, path, Int64.max) else {
+            completionHandler(XrayErrors.cantStartXray)
+            return
+        }
+        defer { free(result) }
+        guard result.pointee == 0 else {
+            free(LibXrayStopXray())
+            xrayLog(.error, message: "Xray rejected the configuration or failed to start")
+            completionHandler(XrayErrors.cantStartXray)
+            return
+        }
 
         completionHandler(nil)
         xrayLog(.info, message: "Xray started")
