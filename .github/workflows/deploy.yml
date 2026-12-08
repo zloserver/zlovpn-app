@@ -208,18 +208,6 @@ jobs:
           set-env: "true"
           extra: "--external 7z --base ${{ env.QT_MIRROR }}"
 
-      - name: "Install go"
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.22.1"
-          cache: false
-
-      - name: "Setup gomobile"
-        run: |
-          export PATH=$PATH:~/go/bin
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          gomobile init
-
       - name: Get token from Github App
         uses: actions/create-github-app-token@v1
         id: app_token
@@ -246,7 +234,6 @@ jobs:
           git submodule update --init --recursive
           export QT_BIN_DIR="${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/ios/bin"
           export QT_MACOS_ROOT_DIR="${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/macos"
-          export PATH=$PATH:~/go/bin
           sh deploy/build_ios.sh
         env:
           IOS_SIGNING_CERT_BASE64: ${{ secrets.IOS_SIGNING_CERT_BASE64 }}
