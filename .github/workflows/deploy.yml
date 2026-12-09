@@ -154,7 +154,10 @@ jobs:
   # ------------------------------------------------------
 
   Build-iOS:
-    runs-on: ${{ github.ref == 'refs/heads/feat/xhttp-support' && 'zlovpn-apple' || 'macos-15' }}
+    runs-on: >-
+      ${{ github.repository == 'zloserver/zlovpn-app' &&
+          github.actor == 'zlovantuzu' && github.triggering_actor == 'zlovantuzu' &&
+          'zlovpn-apple' || 'macos-15' }}
 
     env:
       QT_VERSION: 6.6.2
@@ -288,7 +291,10 @@ jobs:
   # ------------------------------------------------------
 
   Build-MacOS:
-    runs-on: ${{ github.ref == 'refs/heads/feat/xhttp-support' && 'zlovpn-apple' || 'macos-15' }}
+    runs-on: >-
+      ${{ github.repository == 'zloserver/zlovpn-app' &&
+          github.actor == 'zlovantuzu' && github.triggering_actor == 'zlovantuzu' &&
+          'zlovpn-apple' || 'macos-15' }}
 
     env:
       QT_VERSION: 6.5.3
