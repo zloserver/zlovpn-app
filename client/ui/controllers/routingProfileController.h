@@ -121,9 +121,7 @@ private:
     std::optional<RoutingProfileRef> m_activeServerProfileRef;
     bool m_appliedActive{false};
     QString m_appliedProfileId;
-    int m_appliedVersion{0};
     int m_appliedRulesCount{0};
-    bool m_appliedInlineFallback{false};
 
     std::optional<RoutingProfileRef> m_currentRef;
     std::optional<RoutingProfile> m_loadedProfile;

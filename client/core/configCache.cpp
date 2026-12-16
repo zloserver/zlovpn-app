@@ -186,6 +186,7 @@ void ConfigCache::forgetRoutingProfile(const QString &profileId) {
     }
 
     QJsonObject servers = cache.value("servers").toObject();
+    bool serversChanged = false;
     for (auto it = servers.begin(); it != servers.end(); ++it) {
         QJsonArray regionServers = it.value().toArray();
         bool regionChanged = false;
@@ -199,11 +200,13 @@ void ConfigCache::forgetRoutingProfile(const QString &profileId) {
         }
         if (regionChanged) {
             it.value() = regionServers;
-            changed = true;
+            serversChanged = true;
         }
     }
-    if (changed)
+    if (serversChanged) {
         cache["servers"] = servers;
+        changed = true;
+    }
 
     QJsonArray regions = cache.value("regions").toArray();
     bool regionsChanged = false;

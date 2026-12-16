@@ -26,9 +26,7 @@ RoutingProfileController::RoutingProfileController(const QSharedPointer<AuthCont
             m_activeServerProfileRef.reset();
             m_appliedActive = false;
             m_appliedProfileId.clear();
-            m_appliedVersion = 0;
             m_appliedRulesCount = 0;
-            m_appliedInlineFallback = false;
             m_currentRef.reset();
             m_loadedProfile.reset();
             m_isLoading = false;
@@ -94,14 +92,9 @@ bool RoutingProfileController::needsReconnect() const {
     if (m_appliedActive != desiredActive)
         return true;
 
-    if (m_appliedActive && m_currentRef) {
-        if (m_appliedProfileId != m_currentRef->id)
-            return true;
-        if (!m_appliedInlineFallback && m_appliedVersion > 0 && m_currentRef->version > 0 &&
-            m_appliedVersion != m_currentRef->version) {
-            return true;
-        }
-    }
+    if (m_appliedActive && m_currentRef && m_appliedProfileId != m_currentRef->id)
+        return true;
+
     return false;
 }
 
@@ -114,11 +107,14 @@ int RoutingProfileController::rulesCount() const {
 }
 
 QString RoutingProfileController::localizeRuleCount(int count) {
+    if (count == 1)
+        return QCoreApplication::translate("RoutingProfileCount1", "%1 rule").arg(count);
+
     const int lastDigit = count % 10;
     const int secondToLast = (count / 10) % 10;
 
     if (lastDigit == 1 && secondToLast != 1)
-        return QCoreApplication::translate("RoutingProfileCount", "%1 rule").arg(count);
+        return QCoreApplication::translate("RoutingProfileCount1", "%1 rules").arg(count);
     if ((lastDigit == 2 || lastDigit == 3 || lastDigit == 4) && secondToLast != 1)
         return QCoreApplication::translate("RoutingProfileCount234", "%1 rules").arg(count);
     return QCoreApplication::translate("RoutingProfileCount", "%1 rules").arg(count);
@@ -152,10 +148,7 @@ QString RoutingProfileController::statusText() const {
             if (m_appliedActive && !isEffectivelyEnabled()) {
                 return tr("Rules are still active. They will be disabled after reconnecting.");
             }
-            if (!m_appliedActive && isEffectivelyEnabled()) {
-                return tr("Rules are currently disabled. They will be enabled after reconnecting.");
-            }
-            return tr("An updated rules list is available. It will be applied after reconnecting.");
+            return tr("Rules are currently disabled. They will be enabled after reconnecting.");
         }
         if (m_appliedActive) {
             return tr("ZloVPN exclusions are active. Addresses from this list open directly.");
@@ -385,22 +378,18 @@ void RoutingProfileController::onConnectionStarting(const std::optional<RoutingP
     m_hasActiveConnectionContext = true;
     m_toggledWhileConnectedWithoutContext = false;
     m_activeServerProfileRef = serverProfileRef;
-    m_appliedInlineFallback = inlineFallback;
 
     if (appliedProfile && appliedProfile->isValid()) {
         m_appliedActive = true;
         m_appliedProfileId = appliedProfile->id;
-        m_appliedVersion = appliedProfile->version;
         m_appliedRulesCount = appliedProfile->totalRulesCount();
     } else if (inlineFallback && serverProfileRef && serverProfileRef->isValid()) {
         m_appliedActive = true;
         m_appliedProfileId = serverProfileRef->id;
-        m_appliedVersion = serverProfileRef->version;
         m_appliedRulesCount = 0;
     } else {
         m_appliedActive = false;
         m_appliedProfileId.clear();
-        m_appliedVersion = 0;
         m_appliedRulesCount = 0;
     }
 
@@ -416,9 +405,7 @@ void RoutingProfileController::onConnectionStateChanged(Vpn::ConnectionState sta
         m_activeServerProfileRef.reset();
         m_appliedActive = false;
         m_appliedProfileId.clear();
-        m_appliedVersion = 0;
         m_appliedRulesCount = 0;
-        m_appliedInlineFallback = false;
     }
     syncCurrentProfile(false);
 }
@@ -470,8 +457,23 @@ void RoutingProfileController::syncCurrentProfile(bool allowNetworkFetch) {
 
     applyLoadedProfileForCurrentRef();
 
-    if (allowNetworkFetch && !m_authController->configCache().routingProfile(m_currentRef->id, m_currentRef->version)) {
-        prefetchProfile(*m_currentRef);
+    if (allowNetworkFetch) {
+        // If a newer version of the current profile arrived in /regions while connected, quietly prefetch it
+        // into ConfigCache so it is ready on the next manual reconnect without prompting mid-session.
+        RoutingProfileRef fetchTarget = *m_currentRef;
+        const QString selectedRegionId = m_regionsModel->getSelectedRegionId();
+        if (!selectedRegionId.isEmpty()) {
+            const RegionInfo region = m_regionsModel->getRegionInfo(selectedRegionId);
+            for (const RoutingProfileRef &regionRef : region.routingProfiles) {
+                if (regionRef.id == fetchTarget.id && regionRef.version > fetchTarget.version) {
+                    fetchTarget = regionRef;
+                    break;
+                }
+            }
+        }
+        if (!m_authController->configCache().routingProfile(fetchTarget.id, fetchTarget.version)) {
+            prefetchProfile(fetchTarget);
+        }
     }
 
     emit stateChanged();

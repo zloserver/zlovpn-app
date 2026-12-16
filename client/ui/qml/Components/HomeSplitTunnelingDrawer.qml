@@ -134,7 +134,6 @@ DrawerType2 {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            RoutingProfileController.refreshCurrentProfile()
                             PageController.goToPage(PageEnum.PageSettingsProviderRouting)
                             root.close()
                         }
@@ -157,12 +156,12 @@ DrawerType2 {
                     }
                     Keys.onEnterPressed: {
                         if (enabled) {
-                            toggle()
+                            RoutingProfileController.setEnabled(checked)
                         }
                     }
                     Keys.onReturnPressed: {
                         if (enabled) {
-                            toggle()
+                            RoutingProfileController.setEnabled(checked)
                         }
                     }
 

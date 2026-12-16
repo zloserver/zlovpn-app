@@ -5338,11 +5338,18 @@ This means that AmneziaWG keeps the fast performance of the original while addin
     </message>
 </context>
 <context>
-    <name>RoutingProfileCount</name>
+    <name>RoutingProfileCount1</name>
     <message>
         <source>%1 rule</source>
         <translation>%1 правило</translation>
     </message>
+    <message>
+        <source>%1 rules</source>
+        <translation>%1 правило</translation>
+    </message>
+</context>
+<context>
+    <name>RoutingProfileCount</name>
     <message>
         <source>%1 rules</source>
         <translation>%1 правил</translation>
@@ -5388,10 +5395,6 @@ This means that AmneziaWG keeps the fast performance of the original while addin
     <message>
         <source>Rules are currently disabled. They will be enabled after reconnecting.</source>
         <translation>Правила пока отключены. Они включатся при переподключении.</translation>
-    </message>
-    <message>
-        <source>An updated rules list is available. It will be applied after reconnecting.</source>
-        <translation>Доступен обновлённый список правил. Он применится при переподключении.</translation>
     </message>
     <message>
         <source>ZloVPN exclusions are active. Addresses from this list open directly.</source>

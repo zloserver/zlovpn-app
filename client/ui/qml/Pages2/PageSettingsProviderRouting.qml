@@ -64,12 +64,12 @@ PageType {
                 }
                 Keys.onEnterPressed: {
                     if (enabled) {
-                        toggle()
+                        RoutingProfileController.setEnabled(checked)
                     }
                 }
                 Keys.onReturnPressed: {
                     if (enabled) {
-                        toggle()
+                        RoutingProfileController.setEnabled(checked)
                     }
                 }
 
@@ -175,7 +175,6 @@ PageType {
 
                 clickedFunc: function() {
                     RoutingProfileRulesModel.category = "domain"
-                    searchField.textFieldText = ""
                 }
             }
 
@@ -197,7 +196,6 @@ PageType {
 
                 clickedFunc: function() {
                     RoutingProfileRulesModel.category = "ip"
-                    searchField.textFieldText = ""
                 }
             }
         }
@@ -210,9 +208,10 @@ PageType {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
 
-        BusyIndicatorType {
+        SpinnerType {
             anchors.centerIn: parent
             visible: RoutingProfileController.isLoading && !RoutingProfileController.isLoaded
+            running: visible
         }
 
         ColumnLayout {
@@ -297,15 +296,24 @@ PageType {
                         ParagraphTextType {
                             text: label
                             color: AmneziaStyle.color.paleGray
+                            wrapMode: Text.NoWrap
+                            maximumLineCount: 1
                             elide: Text.ElideRight
-                            Layout.fillWidth: subtitle === ""
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: subtitle === "" ? Number.POSITIVE_INFINITY : implicitWidth
                         }
 
                         CaptionTextType {
                             visible: subtitle !== ""
                             text: "· " + subtitle
                             color: AmneziaStyle.color.mutedGray
-                            elide: Text.ElideRight
+                            wrapMode: Text.NoWrap
+                            maximumLineCount: 1
+                            Layout.fillWidth: false
+                        }
+
+                        Item {
+                            visible: subtitle !== ""
                             Layout.fillWidth: true
                         }
                     }

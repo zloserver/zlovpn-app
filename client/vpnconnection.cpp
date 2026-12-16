@@ -500,6 +500,7 @@ void VpnConnection::disconnectFromVpn() {
 #ifdef Q_OS_IOS
     IosController::Instance()->disconnectVpn();
     disconnect(&m_checkTimer, &QTimer::timeout, IosController::Instance(), &IosController::checkStatus);
+    return;
 #endif
 
     if (!m_vpnProtocol.data()) {

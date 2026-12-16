@@ -229,11 +229,19 @@ bool IosController::connectVpn(amnezia::Proto proto, const QJsonObject& configur
 void IosController::disconnectVpn()
 {
     if (!m_currentTunnel) {
+        emit connectionStateChanged(Vpn::ConnectionState::Disconnected);
         return;
     }
 
     if ([m_currentTunnel.connection isKindOfClass:[NETunnelProviderSession class]]) {
+        NEVPNStatus status = m_currentTunnel.connection.status;
+        if (status == NEVPNStatusDisconnected || status == NEVPNStatusInvalid) {
+            emit connectionStateChanged(Vpn::ConnectionState::Disconnected);
+            return;
+        }
         [(NETunnelProviderSession *)m_currentTunnel.connection stopTunnel];
+    } else {
+        emit connectionStateChanged(Vpn::ConnectionState::Disconnected);
     }
 }
 
