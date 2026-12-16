@@ -30,6 +30,7 @@ namespace PageLoader {
         PageSettingsLogging,
         PageSettingsSplitTunneling,
         PageSettingsAppSplitTunneling,
+        PageSettingsProviderRouting,
 
         PageServiceSftpSettings,
         PageServiceTorWebsiteSettings,

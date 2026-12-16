@@ -77,16 +77,23 @@ QDateTime ConfigCache::timeLeftFetchedAt() const {
     return QDateTime::fromString(load().value("userInfo").toObject().value("fetchedAt").toString(), Qt::ISODate);
 }
 
-void ConfigCache::rememberServer(const QString &regionId, const QString &url) {
+void ConfigCache::rememberServer(const QString &regionId, const QString &url, const QString &serverId,
+                                 const std::optional<RoutingProfileRef> &routingProfile) {
     QJsonObject cache = load();
     QJsonObject servers = cache.value("servers").toObject();
     const QString host = hostOf(url);
 
-    QJsonArray updated{QJsonObject{
+    QJsonObject entry{
             {"host", host},
             {"url", url},
             {"lastConnectedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
-    }};
+    };
+    if (!serverId.isEmpty())
+        entry["serverId"] = serverId;
+    if (routingProfile && routingProfile->isValid())
+        entry["routingProfile"] = routingProfile->toJson();
+
+    QJsonArray updated{entry};
     for (const QJsonValue &server : servers.value(regionId).toArray()) {
         if (updated.size() >= SERVERS_PER_REGION)
             break;
@@ -108,7 +115,19 @@ QList<ConfigCache::Server> ConfigCache::servers(const QString &regionId) const {
         QDateTime lastConnectedAt = QDateTime::fromString(server.value("lastConnectedAt").toString(), Qt::ISODate);
         if (!lastConnectedAt.isValid() || lastConnectedAt < oldest)
             continue;
-        result.append(Server{server.value("host").toString(), server.value("url").toString(), lastConnectedAt});
+        std::optional<RoutingProfileRef> profileRef;
+        if (server.value("routingProfile").isObject()) {
+            const RoutingProfileRef parsed = RoutingProfileRef::fromJson(server.value("routingProfile").toObject());
+            if (parsed.isValid())
+                profileRef = parsed;
+        }
+        result.append(Server{
+                server.value("host").toString(),
+                server.value("url").toString(),
+                lastConnectedAt,
+                server.value("serverId").toString(),
+                profileRef,
+        });
     }
     return result;
 }
@@ -120,6 +139,104 @@ bool ConfigCache::hasServers() const {
             return true;
     }
     return false;
+}
+
+void ConfigCache::saveRoutingProfile(const RoutingProfile &profile) {
+    if (!profile.isValid())
+        return;
+    QJsonObject cache = load();
+    QJsonObject profiles = cache.value("routingProfiles").toObject();
+    profiles[profile.id] = profile.toJson();
+    cache["routingProfiles"] = profiles;
+    store(cache);
+}
+
+std::optional<RoutingProfile> ConfigCache::routingProfile(const QString &profileId) const {
+    if (profileId.isEmpty())
+        return std::nullopt;
+    const QJsonObject profiles = load().value("routingProfiles").toObject();
+    const QJsonValue val = profiles.value(profileId);
+    if (!val.isObject())
+        return std::nullopt;
+    const RoutingProfile profile = RoutingProfile::fromJson(val.toObject());
+    if (!profile.isValid())
+        return std::nullopt;
+    return profile;
+}
+
+std::optional<RoutingProfile> ConfigCache::routingProfile(const QString &profileId, int version) const {
+    auto cached = routingProfile(profileId);
+    if (!cached || cached->version != version)
+        return std::nullopt;
+    return cached;
+}
+
+void ConfigCache::forgetRoutingProfile(const QString &profileId) {
+    if (profileId.isEmpty())
+        return;
+
+    QJsonObject cache = load();
+    bool changed = false;
+
+    QJsonObject profiles = cache.value("routingProfiles").toObject();
+    if (profiles.contains(profileId)) {
+        profiles.remove(profileId);
+        cache["routingProfiles"] = profiles;
+        changed = true;
+    }
+
+    QJsonObject servers = cache.value("servers").toObject();
+    for (auto it = servers.begin(); it != servers.end(); ++it) {
+        QJsonArray regionServers = it.value().toArray();
+        bool regionChanged = false;
+        for (qsizetype i = 0; i < regionServers.size(); ++i) {
+            QJsonObject server = regionServers.at(i).toObject();
+            if (server.value("routingProfile").toObject().value("id").toString() == profileId) {
+                server.remove("routingProfile");
+                regionServers.replace(i, server);
+                regionChanged = true;
+            }
+        }
+        if (regionChanged) {
+            it.value() = regionServers;
+            changed = true;
+        }
+    }
+    if (changed)
+        cache["servers"] = servers;
+
+    QJsonArray regions = cache.value("regions").toArray();
+    bool regionsChanged = false;
+    for (qsizetype i = 0; i < regions.size(); ++i) {
+        QJsonObject region = regions.at(i).toObject();
+        const QJsonArray regionProfiles = region.value("routingProfiles").toArray();
+        if (regionProfiles.isEmpty())
+            continue;
+        QJsonArray filtered;
+        bool filteredAny = false;
+        for (const QJsonValue &rp : regionProfiles) {
+            if (rp.toObject().value("id").toString() == profileId) {
+                filteredAny = true;
+                continue;
+            }
+            filtered.append(rp);
+        }
+        if (filteredAny) {
+            if (filtered.isEmpty())
+                region.remove("routingProfiles");
+            else
+                region["routingProfiles"] = filtered;
+            regions.replace(i, region);
+            regionsChanged = true;
+        }
+    }
+    if (regionsChanged) {
+        cache["regions"] = regions;
+        changed = true;
+    }
+
+    if (changed)
+        store(cache);
 }
 
 void ConfigCache::clear() { m_settings->setConfigCache({}); }

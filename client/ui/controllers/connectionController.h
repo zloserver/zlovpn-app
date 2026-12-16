@@ -4,6 +4,7 @@
 #include "protocols/vpnprotocol.h"
 #include "ui/controllers/authController.h"
 #include "ui/controllers/importController.h"
+#include "ui/controllers/routingProfileController.h"
 #include "ui/models/clientManagementModel.h"
 #include "ui/models/containers_model.h"
 #include "ui/models/regionsModel.h"
@@ -20,6 +21,7 @@ public:
 
     explicit ConnectionController(const QSharedPointer<ImportController> importController,
                                   const QSharedPointer<AuthController> authController,
+                                  const QSharedPointer<RoutingProfileController> &routingProfileController,
                                   const QSharedPointer<RegionsModel> regionsModel,
                                   const QSharedPointer<ServersModel> &serversModel,
                                   const QSharedPointer<ContainersModel> &containersModel,
@@ -38,6 +40,7 @@ public slots:
 
     void openConnection();
     void closeConnection();
+    void reconnect();
 
     ErrorCode getLastConnectionError();
     void onConnectionStateChanged(Vpn::ConnectionState state, bool getLastError = true);
@@ -81,13 +84,17 @@ private:
     void continueConnection();
 
     // docs: design.md, section 7
-    void requestConfig(const QString &regionId);
+    void requestConfig(const QString &regionId, quint64 attemptId);
+    void requestInlineFallback(quint64 attemptId, const QString &regionId, const ConnectResult &baseResult);
     void connectFromCache(const QString &regionId, bool announce);
     bool connectNextCachedServer();
-    void connectWithConfig(const QString &regionId, const QString &url);
+    void connectWithConfig(const QString &regionId, const QString &cacheUrl, const QString &connectUrl,
+                           const QString &serverId, const std::optional<RoutingProfileRef> &routingProfileRef,
+                           const std::optional<RoutingProfile> &appliedProfile, bool inlineFallback);
 
     QSharedPointer<ImportController> m_importController;
     QSharedPointer<AuthController> m_authController;
+    QSharedPointer<RoutingProfileController> m_routingProfileController;
     QSharedPointer<RegionsModel> m_regionsModel;
 
     QSharedPointer<ServersModel> m_serversModel;
@@ -107,9 +114,15 @@ private:
 
     static constexpr int MAX_API_ATTEMPTS = 3;
     int m_apiAttempts = 0;
+    quint64 m_connectionAttemptId = 0;
+    bool m_reconnectPending = false;
     // the config being connected, saved to ConfigCache once the VPN is up
     QString m_pendingRegionId;
     QString m_pendingUrl;
+    QString m_pendingServerId;
+    std::optional<RoutingProfileRef> m_pendingRoutingProfileRef;
+    std::optional<RoutingProfile> m_pendingAppliedProfile;
+    bool m_pendingInlineFallback = false;
     // saved servers of m_cachedRegionId still to try
     QString m_cachedRegionId;
     QList<ConfigCache::Server> m_cachedCandidates;

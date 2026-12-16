@@ -81,6 +81,7 @@ qt_add_executable(${PROJECT} MANUAL_FINALIZATION
         core/controllers/autoUpdateController.h core/controllers/autoUpdateController.cpp
         core/api/apiDiscovery.h core/api/apiDiscovery.cpp
         core/configCache.h core/configCache.cpp
+        core/routingProfile.h core/routingProfile.cpp
         core/splitTunnelPolicy.h core/splitTunnelPolicy.cpp
 )
 

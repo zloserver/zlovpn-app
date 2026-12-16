@@ -16,6 +16,7 @@
 
 ConnectionController::ConnectionController(const QSharedPointer<ImportController> importController,
                                            const QSharedPointer<AuthController> authController,
+                                           const QSharedPointer<RoutingProfileController> &routingProfileController,
                                            const QSharedPointer<RegionsModel> regionsModel,
                                            const QSharedPointer<ServersModel> &serversModel,
                                            const QSharedPointer<ContainersModel> &containersModel,
@@ -23,8 +24,9 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
                                            const QSharedPointer<VpnConnection> &vpnConnection,
                                            const std::shared_ptr<Settings> &settings, QObject *parent) :
     QObject(parent), m_importController(importController), m_authController(authController),
-    m_regionsModel(regionsModel), m_serversModel(serversModel), m_containersModel(containersModel),
-    m_clientManagementModel(clientManagementModel), m_vpnConnection(vpnConnection), m_settings(settings) {
+    m_routingProfileController(routingProfileController), m_regionsModel(regionsModel), m_serversModel(serversModel),
+    m_containersModel(containersModel), m_clientManagementModel(clientManagementModel), m_vpnConnection(vpnConnection),
+    m_settings(settings) {
     connect(m_vpnConnection.get(), &VpnConnection::connectionStateChanged, this,
             &ConnectionController::onConnectionStateChanged);
     connect(this, &ConnectionController::connectToVpn, m_vpnConnection.get(), &VpnConnection::connectToVpn,
@@ -99,9 +101,15 @@ void ConnectionController::openConnection() {
 
     emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Preparing);
 
+    ++m_connectionAttemptId;
+    m_reconnectPending = false;
     m_serversModel->clearServers();
     m_cachedCandidates.clear();
     m_pendingUrl.clear();
+    m_pendingServerId.clear();
+    m_pendingRoutingProfileRef.reset();
+    m_pendingAppliedProfile.reset();
+    m_pendingInlineFallback = false;
 
     QString selectedRegionId = m_regionsModel->getSelectedRegionId();
     if (selectedRegionId.isEmpty()) {
@@ -116,35 +124,40 @@ void ConnectionController::openConnection() {
     }
 
     m_apiAttempts = 0;
-    requestConfig(selectedRegionId);
+    requestConfig(selectedRegionId, m_connectionAttemptId);
 }
 
-void ConnectionController::requestConfig(const QString &regionId) {
+void ConnectionController::requestConfig(const QString &regionId, quint64 attemptId) {
     m_apiAttempts++;
 
-    ServerStringRequest *request = new ServerStringRequest;
-    connect(request, &ServerStringRequest::errorOccurred, this, [this, request, regionId](const Errors errors) {
-        request->deleteLater();
-
-        // no answer from the API is not a reason to stay offline when we have configs that worked before
-        bool apiUnreachable = errors.kind == Errors::Kind::Network || errors.kind == Errors::Kind::Server;
-        if (apiUnreachable && !m_authController->configCache().servers(regionId).isEmpty()) {
-            connectFromCache(regionId, true);
-            return;
-        }
-
-        emit connectionErrorOccurred(errors.errorMessage);
-        emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
-    });
-    connect(request, &ServerStringRequest::stringArrived, this,
-            [this, request, regionId](const QString connectionString) {
+    ServerStringRequest *request = new ServerStringRequest(this);
+    connect(request, &ServerStringRequest::errorOccurred, this,
+            [this, request, regionId, attemptId](const Errors errors) {
                 request->deleteLater();
+                if (attemptId != m_connectionAttemptId)
+                    return;
+
+                // no answer from the API is not a reason to stay offline when we have configs that worked before
+                bool apiUnreachable = errors.kind == Errors::Kind::Network || errors.kind == Errors::Kind::Server;
+                if (apiUnreachable && !m_authController->configCache().servers(regionId).isEmpty()) {
+                    connectFromCache(regionId, true);
+                    return;
+                }
+
+                emit connectionErrorOccurred(errors.errorMessage);
+                emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
+            });
+    connect(request, &ServerStringRequest::connectionArrived, this,
+            [this, request, regionId, attemptId](const ConnectResult &result) {
+                request->deleteLater();
+                if (attemptId != m_connectionAttemptId)
+                    return;
 
                 // the API picks a random server of the region and may pick one the Xray client can't run
-                if (!ConfigCache::isSupported(connectionString)) {
+                if (!ConfigCache::isSupported(result.url)) {
                     qWarning() << "Unsupported server config for region" << regionId << ", attempt" << m_apiAttempts;
                     if (m_apiAttempts < MAX_API_ATTEMPTS) {
-                        requestConfig(regionId);
+                        requestConfig(regionId, attemptId);
                         return;
                     }
                     emit connectionErrorOccurred(tr("The servers of this region are not supported by the app"));
@@ -152,10 +165,101 @@ void ConnectionController::requestConfig(const QString &regionId) {
                     return;
                 }
 
-                connectWithConfig(regionId, connectionString);
+                const bool hasProfileRef = result.routingProfile.has_value() && result.routingProfile->isValid();
+                const bool wantProviderRouting =
+                        hasProfileRef && m_routingProfileController->shouldApplyProfile(*result.routingProfile);
+
+                if (!wantProviderRouting) {
+                    if (hasProfileRef) {
+                        // Prefetch quietly so the user can inspect the list even when exclusions are disabled
+                        m_routingProfileController->prefetchProfile(*result.routingProfile);
+                    }
+                    connectWithConfig(regionId, result.url, result.url, result.serverId, result.routingProfile,
+                                      std::nullopt, false);
+                    return;
+                }
+
+                const RoutingProfileRef profileRef = *result.routingProfile;
+                m_routingProfileController->resolveProfile(
+                        profileRef,
+                        [this, attemptId, regionId, result](std::optional<RoutingProfile> profile,
+                                                            std::optional<Errors> error, bool fromStaleCache) {
+                            if (attemptId != m_connectionAttemptId)
+                                return;
+
+                            if (profile) {
+                                if (fromStaleCache) {
+                                    emit connectionNoticeOccurred(
+                                            tr("Failed to update ZloVPN exclusions, using the saved list"));
+                                }
+                                connectWithConfig(regionId, result.url, result.url, result.serverId,
+                                                  result.routingProfile, *profile, false);
+                                return;
+                            }
+
+                            if (error && (error->statusCode == 401 || error->statusCode == 402)) {
+                                emit connectionErrorOccurred(error->errorMessage);
+                                emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
+                                return;
+                            }
+
+                            if (error && error->statusCode == 404) {
+                                emit connectionNoticeOccurred(
+                                        tr("ZloVPN exclusions are unavailable for this server, connecting without them"));
+                                connectWithConfig(regionId, result.url, result.url, result.serverId, std::nullopt,
+                                                  std::nullopt, false);
+                                return;
+                            }
+
+                            // Transient error and no local cache: retry connect with inline rules on the same server
+                            if (XrayRouting::isPlatformSupported() && !result.serverId.isEmpty()) {
+                                requestInlineFallback(attemptId, regionId, result);
+                                return;
+                            }
+
+                            emit connectionNoticeOccurred(
+                                    tr("Failed to load ZloVPN exclusions, connecting without them"));
+                            connectWithConfig(regionId, result.url, result.url, result.serverId, result.routingProfile,
+                                              std::nullopt, false);
+                        });
             });
 
-    m_authController->getServerConnectionString(regionId, request);
+    m_authController->getServerConnectionString(regionId, request, QStringLiteral("profile"));
+}
+
+void ConnectionController::requestInlineFallback(quint64 attemptId, const QString &regionId,
+                                                 const ConnectResult &baseResult) {
+    ServerStringRequest *inlineRequest = new ServerStringRequest(this);
+    connect(inlineRequest, &ServerStringRequest::errorOccurred, this,
+            [this, inlineRequest, attemptId, regionId, baseResult](const Errors &errors) {
+                inlineRequest->deleteLater();
+                if (attemptId != m_connectionAttemptId)
+                    return;
+
+                qWarning() << "Inline routing fallback failed:" << errors.statusCode << errors.errorMessage;
+                emit connectionNoticeOccurred(tr("Failed to load ZloVPN exclusions, connecting without them"));
+                connectWithConfig(regionId, baseResult.url, baseResult.url, baseResult.serverId,
+                                  baseResult.routingProfile, std::nullopt, false);
+            });
+    connect(inlineRequest, &ServerStringRequest::connectionArrived, this,
+            [this, inlineRequest, attemptId, regionId, baseResult](const ConnectResult &inlineResult) {
+                inlineRequest->deleteLater();
+                if (attemptId != m_connectionAttemptId)
+                    return;
+
+                if (inlineResult.url.isEmpty() || !ConfigCache::isSupported(inlineResult.url)) {
+                    emit connectionNoticeOccurred(tr("Failed to load ZloVPN exclusions, connecting without them"));
+                    connectWithConfig(regionId, baseResult.url, baseResult.url, baseResult.serverId,
+                                      baseResult.routingProfile, std::nullopt, false);
+                    return;
+                }
+
+                // Keep clean baseResult.url for ConfigCache while using inlineResult.url for this session
+                connectWithConfig(regionId, baseResult.url, inlineResult.url, baseResult.serverId,
+                                  baseResult.routingProfile, std::nullopt, true);
+            });
+
+    m_authController->getServerConnectionString(regionId, inlineRequest, QStringLiteral("inline"), baseResult.serverId);
 }
 
 void ConnectionController::connectFromCache(const QString &regionId, bool announce) {
@@ -180,15 +284,34 @@ bool ConnectionController::connectNextCachedServer() {
     ConfigCache::Server server = m_cachedCandidates.takeFirst();
     qInfo() << "Connecting with a saved config of" << server.host << "for region" << m_cachedRegionId;
     m_serversModel->clearServers();
-    connectWithConfig(m_cachedRegionId, server.url);
+
+    std::optional<RoutingProfile> appliedProfile;
+    if (server.routingProfile && m_routingProfileController->shouldApplyProfile(*server.routingProfile)) {
+        auto cachedProfile = m_authController->configCache().routingProfile(server.routingProfile->id);
+        if (cachedProfile) {
+            appliedProfile = cachedProfile;
+        } else {
+            emit connectionNoticeOccurred(tr("Saved ZloVPN exclusions are unavailable, connecting without them"));
+        }
+    }
+
+    connectWithConfig(m_cachedRegionId, server.url, server.url, server.serverId, server.routingProfile, appliedProfile,
+                      false);
     return true;
 }
 
-void ConnectionController::connectWithConfig(const QString &regionId, const QString &url) {
+void ConnectionController::connectWithConfig(const QString &regionId, const QString &cacheUrl,
+                                             const QString &connectUrl, const QString &serverId,
+                                             const std::optional<RoutingProfileRef> &routingProfileRef,
+                                             const std::optional<RoutingProfile> &appliedProfile, bool inlineFallback) {
     m_pendingRegionId = regionId;
-    m_pendingUrl = url;
+    m_pendingUrl = cacheUrl;
+    m_pendingServerId = serverId;
+    m_pendingRoutingProfileRef = routingProfileRef;
+    m_pendingAppliedProfile = appliedProfile;
+    m_pendingInlineFallback = inlineFallback;
 
-    if (!m_importController->extractConfigFromData(url)) {
+    if (!m_importController->extractConfigFromData(connectUrl)) {
         emit connectionErrorOccurred(tr("Failed to import config"));
         emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
         return;
@@ -198,8 +321,21 @@ void ConnectionController::connectWithConfig(const QString &regionId, const QStr
 }
 
 void ConnectionController::closeConnection() {
+    ++m_connectionAttemptId;
+    m_reconnectPending = false;
     m_cachedCandidates.clear();
     emit disconnectFromVpn();
+}
+
+void ConnectionController::reconnect() {
+    if (isConnected() || isConnectionInProgress()) {
+        ++m_connectionAttemptId;
+        m_reconnectPending = true;
+        m_cachedCandidates.clear();
+        emit disconnectFromVpn();
+    } else {
+        openConnection();
+    }
 }
 
 ErrorCode ConnectionController::getLastConnectionError() { return m_vpnConnection->lastError(); }
@@ -214,9 +350,14 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             amnApp->resetNetworkConnections();
             // the config worked: remember it for connecting without the API
             if (!m_pendingUrl.isEmpty()) {
-                m_authController->configCache().rememberServer(m_pendingRegionId, m_pendingUrl);
+                m_authController->configCache().rememberServer(m_pendingRegionId, m_pendingUrl, m_pendingServerId,
+                                                               m_pendingRoutingProfileRef);
                 qInfo() << "Saved config of" << ConfigCache::hostOf(m_pendingUrl) << "for region" << m_pendingRegionId;
                 m_pendingUrl.clear();
+                m_pendingServerId.clear();
+                m_pendingRoutingProfileRef.reset();
+                m_pendingAppliedProfile.reset();
+                m_pendingInlineFallback = false;
             }
             m_cachedCandidates.clear();
             m_isConnectionInProgress = false;
@@ -237,6 +378,10 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             amnApp->resetNetworkConnections();
             m_isConnectionInProgress = false;
             m_connectionStateText = tr("Connect");
+            if (m_reconnectPending) {
+                m_reconnectPending = false;
+                QTimer::singleShot(0, this, &ConnectionController::openConnection);
+            }
             break;
         }
         case Vpn::ConnectionState::Disconnecting: {
@@ -250,6 +395,7 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             break;
         }
         case Vpn::ConnectionState::Error: {
+            m_reconnectPending = false;
             m_isConnectionInProgress = false;
             m_connectionStateText = tr("Connect");
             // a saved server of the region failed: try the next saved one before reporting
@@ -265,6 +411,7 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             break;
         }
         case Vpn::ConnectionState::Unknown: {
+            m_reconnectPending = false;
             m_isConnectionInProgress = false;
             m_connectionStateText = tr("Connect");
             if (getLastError)
@@ -272,6 +419,7 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             break;
         }
     }
+    m_routingProfileController->onConnectionStateChanged(state);
     emit connectionStateChanged();
 }
 
@@ -371,6 +519,34 @@ void ConnectionController::continueConnection() {
         emit connectionErrorOccurred(tr("unable to create configuration"));
         return;
     }
+
+    // Apply or strip provider routing strictly on the transient vpnConfiguration copy (never mutating saved config)
+    const QString xrayKey = ProtocolProps::key_proto_config_data(Proto::Xray);
+    const QString ssXrayKey = ProtocolProps::key_proto_config_data(Proto::SSXray);
+    const QString activeXrayKey = vpnConfiguration.contains(xrayKey)     ? xrayKey
+                                  : vpnConfiguration.contains(ssXrayKey) ? ssXrayKey
+                                                                         : QString();
+    std::optional<RoutingProfile> actualAppliedProfile;
+    bool actualInlineFallback = false;
+    if (!activeXrayKey.isEmpty()) {
+        const bool onlyForwardMode = m_settings->isSitesSplitTunnelingEnabled() &&
+                                     m_settings->routeMode() == Settings::RouteMode::VpnOnlyForwardSites;
+        const bool canApplyProviderRouting = XrayRouting::isPlatformSupported() && !onlyForwardMode;
+
+        QJsonObject xrayData = vpnConfiguration.value(activeXrayKey).toObject();
+        if (m_pendingInlineFallback && canApplyProviderRouting) {
+            actualInlineFallback = true;
+        } else if (m_pendingAppliedProfile && m_pendingAppliedProfile->isValid() && canApplyProviderRouting) {
+            xrayData = XrayRouting::applyProviderRouting(xrayData, *m_pendingAppliedProfile);
+            actualAppliedProfile = m_pendingAppliedProfile;
+        } else {
+            xrayData = XrayRouting::stripProviderRouting(xrayData);
+        }
+        vpnConfiguration.insert(activeXrayKey, xrayData);
+    }
+
+    m_routingProfileController->onConnectionStarting(m_pendingRoutingProfileRef, actualAppliedProfile,
+                                                     actualInlineFallback);
 
     emit connectToVpn(serverIndex, credentials, container, vpnConfiguration);
 }

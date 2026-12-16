@@ -26,5 +26,6 @@
   "APPCAST_NOT_FOUND": "Appcast not found",
   "ADDRESSES_DONT_MATCH": "The addresses don't match",
   "PASSWORDS_DONT_MATCH": "The passwords don't match",
-  "INVALID_PROMO_CODE": "Promo code is invalid"
+  "INVALID_PROMO_CODE": "Promo code is invalid",
+  "ROUTING_PROFILE_NOT_FOUND": "Routing profile not found"
 }

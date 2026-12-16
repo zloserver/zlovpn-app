@@ -10,6 +10,8 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
+#include <QUrl>
 #include <QUrlQuery>
 #include <logger.h>
 
@@ -499,9 +501,21 @@ void AuthController::refreshUserInfo() {
 }
 
 static RegionInfo parseRegionInfo(QJsonObject obj) {
-    return RegionInfo{.id = obj["id"].toString(),
-                      .countryCode = obj["countryCode"].toString(),
-                      .countryName = obj["countryName"].toString()};
+    RegionInfo info{
+            .id = obj["id"].toString(),
+            .countryCode = obj["countryCode"].toString(),
+            .countryName = obj["countryName"].toString(),
+            .routingProfiles = {},
+    };
+    const QJsonArray profiles = obj.value("routingProfiles").toArray();
+    for (const QJsonValue &val : profiles) {
+        if (!val.isObject())
+            continue;
+        const RoutingProfileRef ref = RoutingProfileRef::fromJson(val.toObject());
+        if (ref.isValid())
+            info.routingProfiles.append(ref);
+    }
+    return info;
 }
 
 void AuthController::refreshServers() {
@@ -588,35 +602,123 @@ QString AuthController::offlineDataDate() const {
     return fetchedAt.isValid() ? fetchedAt.toLocalTime().toString("dd.MM") : QString();
 }
 
-void AuthController::getServerConnectionString(const QString &serverId, ServerStringRequest *stringRequest) {
+void AuthController::getServerConnectionString(const QString &regionId, ServerStringRequest *stringRequest,
+                                               const QString &routingMode, const QString &preferredServerId) {
     QJsonObject body{};
     body["port"] = 10833;
+    if (!routingMode.isEmpty())
+        body["routingMode"] = routingMode;
+    if (!preferredServerId.isEmpty())
+        body["server"] = preferredServerId;
 
-    runNetworkRequest([this, body, serverId, stringRequest]() {
+    QPointer<ServerStringRequest> safeRequest(stringRequest);
+    runNetworkRequest([this, body, regionId, safeRequest]() {
+        if (!safeRequest)
+            return;
+
         QJsonDocument doc{body};
         QByteArray bytes = doc.toJson();
 
-        QNetworkRequest request = createNetworkRequest(CONNECTION_STRING_ENDPOINT + "/" + serverId, true, &bytes);
+        QNetworkRequest request = createNetworkRequest(CONNECTION_STRING_ENDPOINT + "/" + regionId, true, &bytes);
         QNetworkReply *reply = amnApp->manager()->post(request, bytes);
 
-        connect(reply, &QNetworkReply::finished, stringRequest, [this, reply, stringRequest]() {
+        connect(reply, &QNetworkReply::finished, safeRequest, [this, reply, safeRequest]() {
             QByteArray data = reply->readAll();
             reply->deleteLater();
+            if (!safeRequest)
+                return;
+
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
                     setUnauthenticated();
                 }
 
-                emit stringRequest->errorOccurred(*response.errors);
+                emit safeRequest->errorOccurred(*response.errors);
                 return;
             }
 
             QJsonDocument document = QJsonDocument::fromJson(data);
-            QString connectionUrl = document.object()["url"].toString();
-            emit stringRequest->stringArrived(connectionUrl);
+            const QJsonObject obj = document.object();
+            ConnectResult result;
+            result.url = obj.value("url").toString();
+            result.serverId = obj.value("serverId").toString();
+            if (obj.value("routingProfile").isObject()) {
+                const RoutingProfileRef ref = RoutingProfileRef::fromJson(obj.value("routingProfile").toObject());
+                if (ref.isValid())
+                    result.routingProfile = ref;
+            }
+            emit safeRequest->connectionArrived(result);
         });
     });
+}
+
+void AuthController::fetchRoutingProfile(const QString &profileId, RoutingProfileRequest *profileRequest,
+                                         const QString &ifNoneMatch) {
+    QPointer<RoutingProfileRequest> safeRequest(profileRequest);
+    runNetworkRequest([this, profileId, safeRequest, ifNoneMatch]() {
+        if (!safeRequest)
+            return;
+
+        const QString endpoint =
+                ROUTING_PROFILE_ENDPOINT + "/" + QString::fromUtf8(QUrl::toPercentEncoding(profileId));
+        QNetworkRequest request = createNetworkRequest(endpoint, true);
+        if (!ifNoneMatch.isEmpty()) {
+            request.setRawHeader("If-None-Match", ifNoneMatch.toUtf8());
+        }
+        QNetworkReply *reply = amnApp->manager()->get(request);
+
+        connect(reply, &QNetworkReply::finished, safeRequest, [this, reply, safeRequest]() {
+            QByteArray data = reply->readAll();
+            reply->deleteLater();
+            if (!safeRequest)
+                return;
+
+            Response response = parseNetworkReply(data, *reply);
+            if (response.statusCode == 304 && response.isOk()) {
+                emit safeRequest->notModified();
+                return;
+            }
+            if (!response.isOk()) {
+                if (response.statusCode == 401) {
+                    setUnauthenticated();
+                }
+
+                emit safeRequest->errorOccurred(*response.errors);
+                return;
+            }
+
+            const QJsonObject obj = QJsonDocument::fromJson(data).object();
+            const RoutingProfile profile = RoutingProfile::fromJson(obj);
+            if (!profile.isValid()) {
+                Errors errors{};
+                errors.statusCode = response.statusCode;
+                errors.kind = Errors::Kind::Server;
+                errors.errorMessage = QCoreApplication::translate("ServerLocale", "Server error");
+                emit safeRequest->errorOccurred(errors);
+                return;
+            }
+
+            emit safeRequest->profileArrived(profile);
+        });
+    });
+}
+
+void AuthController::forgetRoutingProfile(const QString &profileId) {
+    if (profileId.isEmpty())
+        return;
+
+    m_configCache.forgetRoutingProfile(profileId);
+
+    bool changed = false;
+    for (RegionInfo &region : m_regions) {
+        const auto removed = region.routingProfiles.removeIf(
+                [&profileId](const RoutingProfileRef &ref) { return ref.id == profileId; });
+        if (removed > 0)
+            changed = true;
+    }
+    if (changed)
+        emit regionsUpdated();
 }
 
 void AuthController::openPaymentLink() {
@@ -804,6 +906,9 @@ void AuthController::runNetworkRequest(std::function<void()> run) {
 
 Response AuthController::parseNetworkReply(QByteArray &data, QNetworkReply &reply, bool formError) {
     auto httpStatus = reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (httpStatus == 304 && reply.error() == QNetworkReply::NoError) {
+        return Response{.statusCode = httpStatus, .errors = std::nullopt};
+    }
     if (reply.error() != QNetworkReply::NoError || !Response::isOk(httpStatus)) {
         // a transport error after a 2xx status line still means the answer never fully arrived
         auto errors = ErrorParser::parse(data, Response::isOk(httpStatus) ? 0 : httpStatus, formError);

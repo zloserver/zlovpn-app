@@ -161,7 +161,12 @@ PageType {
                 buttonTextLabel.font.pixelSize: 14
                 buttonTextLabel.font.weight: 500
 
-                property bool isSplitTunnelingEnabled: SitesModel.isTunnelingEnabled || AppSplitTunnelingModel.isTunnelingEnabled
+                property bool isProviderRoutingActive: ConnectionController.isConnected
+                                                       ? RoutingProfileController.isApplied
+                                                       : RoutingProfileController.isEffectivelyEnabled
+                property bool isSplitTunnelingEnabled: SitesModel.isTunnelingEnabled
+                                                       || AppSplitTunnelingModel.isTunnelingEnabled
+                                                       || isProviderRoutingActive
 
                 text: isSplitTunnelingEnabled ? qsTr("Split tunneling enabled") : qsTr("Split tunneling disabled")
 

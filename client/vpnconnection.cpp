@@ -34,6 +34,7 @@
 #endif
 
 #include "core/networkUtilities.h"
+#include "core/routingProfile.h"
 #include "core/splitTunnelPolicy.h"
 #include "vpnconnection.h"
 
@@ -276,6 +277,18 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
 #endif
 
     appendSplitTunnelingConfig();
+
+    // Defense in depth: never leave provider Xray "direct" rules on Desktop (routing loop / Kill Switch)
+    // or in "only selected sites through VPN" mode (splitTunnelType == 1)
+    if (!XrayRouting::isPlatformSupported() ||
+        m_vpnConfiguration.value(config_key::splitTunnelType).toInt() == Settings::RouteMode::VpnOnlyForwardSites) {
+        for (const Proto proto : {Proto::Xray, Proto::SSXray}) {
+            const QString key = ProtocolProps::key_proto_config_data(proto);
+            if (m_vpnConfiguration.contains(key)) {
+                m_vpnConfiguration.insert(key, XrayRouting::stripProviderRouting(m_vpnConfiguration.value(key).toObject()));
+            }
+        }
+    }
 
 #ifdef ZLOVPN_DEV_BUILD
     // Local testing of the connection flow without a tunnel: ZLOVPN_DEV_FAKE_VPN=ok|fail reports the result at once

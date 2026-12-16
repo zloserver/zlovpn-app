@@ -190,6 +190,22 @@
         <source>Disconnecting...</source>
         <translation>Отключение...</translation>
     </message>
+    <message>
+        <source>Failed to update ZloVPN exclusions, using the saved list</source>
+        <translation>Не удалось обновить исключения ZloVPN, используется сохранённый список</translation>
+    </message>
+    <message>
+        <source>ZloVPN exclusions are unavailable for this server, connecting without them</source>
+        <translation>Исключения ZloVPN недоступны для этого сервера, подключение без них</translation>
+    </message>
+    <message>
+        <source>Failed to load ZloVPN exclusions, connecting without them</source>
+        <translation>Не удалось загрузить исключения ZloVPN, подключение без них</translation>
+    </message>
+    <message>
+        <source>Saved ZloVPN exclusions are unavailable, connecting without them</source>
+        <translation>Сохранённые исключения ZloVPN недоступны, подключение без них</translation>
+    </message>
 </context>
 <context>
     <name>ConnectionTypeSelectionDrawer</name>
@@ -356,6 +372,18 @@ Can&apos;t be disabled for current server</source>
         <location filename="../ui/qml/Components/HomeSplitTunnelingDrawer.qml" line="102"/>
         <source>App-based split tunneling</source>
         <translation>Раздельное туннелирование приложений</translation>
+    </message>
+    <message>
+        <source>ZloVPN exclusions</source>
+        <translation>Исключения ZloVPN</translation>
+    </message>
+    <message>
+        <source>Changes will take effect on the next connection.</source>
+        <translation>Изменения вступят в силу при следующем подключении.</translation>
+    </message>
+    <message>
+        <source>Reconnect now</source>
+        <translation>Переподключиться сейчас</translation>
     </message>
 </context>
 <context>
@@ -5245,6 +5273,145 @@ This means that AmneziaWG keeps the fast performance of the original while addin
         <location filename="../ui/qml/main2.qml" line="287"/>
         <source>Save</source>
         <translation>Сохранить</translation>
+    </message>
+</context>
+<context>
+    <name>PageSettingsProviderRouting</name>
+    <message>
+        <source>ZloVPN exclusions</source>
+        <translation>Исключения ZloVPN</translation>
+    </message>
+    <message>
+        <source>Changes will take effect on the next connection.</source>
+        <translation>Изменения вступят в силу при следующем подключении.</translation>
+    </message>
+    <message>
+        <source>Reconnect now</source>
+        <translation>Переподключиться сейчас</translation>
+    </message>
+    <message>
+        <source>Search list</source>
+        <translation>Поиск по списку</translation>
+    </message>
+    <message>
+        <source>Domains · %1</source>
+        <translation>Домены · %1</translation>
+    </message>
+    <message>
+        <source>IPs and subnets · %1</source>
+        <translation>IP и подсети · %1</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Повторить</translation>
+    </message>
+    <message>
+        <source>No matches found.</source>
+        <translation>Совпадений не найдено.</translation>
+    </message>
+    <message>
+        <source>There are no IP exclusions for this connection.</source>
+        <translation>Для этого подключения IP-исключений нет.</translation>
+    </message>
+    <message>
+        <source>There are no domain exclusions for this connection.</source>
+        <translation>Для этого подключения доменных исключений нет.</translation>
+    </message>
+</context>
+<context>
+    <name>RoutingProfile</name>
+    <message>
+        <source>Domain zone</source>
+        <translation>доменная зона</translation>
+    </message>
+    <message>
+        <source>Exact domain</source>
+        <translation>точный домен</translation>
+    </message>
+    <message>
+        <source>Pattern</source>
+        <translation>шаблон</translation>
+    </message>
+    <message>
+        <source>Subnet</source>
+        <translation>подсеть</translation>
+    </message>
+</context>
+<context>
+    <name>RoutingProfileCount</name>
+    <message>
+        <source>%1 rule</source>
+        <translation>%1 правило</translation>
+    </message>
+    <message>
+        <source>%1 rules</source>
+        <translation>%1 правил</translation>
+    </message>
+</context>
+<context>
+    <name>RoutingProfileCount234</name>
+    <message>
+        <source>%1 rules</source>
+        <translation>%1 правила</translation>
+    </message>
+</context>
+<context>
+    <name>RoutingProfileController</name>
+    <message>
+        <source>Available on Android and iOS</source>
+        <translation>Доступно на Android и iOS</translation>
+    </message>
+    <message>
+        <source>Inactive in &quot;only selected sites&quot; mode</source>
+        <translation>Не действует в режиме «только выбранные сайты»</translation>
+    </message>
+    <message>
+        <source>Enabled</source>
+        <translation>Включены</translation>
+    </message>
+    <message>
+        <source>Disabled</source>
+        <translation>Выключены</translation>
+    </message>
+    <message>
+        <source>ZloVPN exclusions are currently available on Android and iOS only.</source>
+        <translation>Исключения ZloVPN пока доступны только на Android и iOS.</translation>
+    </message>
+    <message>
+        <source>ZloVPN exclusions are inactive while &quot;only selected sites through VPN&quot; mode is enabled.</source>
+        <translation>Исключения ZloVPN не действуют, пока включён режим «только выбранные сайты через VPN».</translation>
+    </message>
+    <message>
+        <source>Rules are still active. They will be disabled after reconnecting.</source>
+        <translation>Правила ещё действуют. Они отключатся при переподключении.</translation>
+    </message>
+    <message>
+        <source>Rules are currently disabled. They will be enabled after reconnecting.</source>
+        <translation>Правила пока отключены. Они включатся при переподключении.</translation>
+    </message>
+    <message>
+        <source>An updated rules list is available. It will be applied after reconnecting.</source>
+        <translation>Доступен обновлённый список правил. Он применится при переподключении.</translation>
+    </message>
+    <message>
+        <source>ZloVPN exclusions are active. Addresses from this list open directly.</source>
+        <translation>Исключения ZloVPN действуют. Адреса из списка открываются напрямую.</translation>
+    </message>
+    <message>
+        <source>ZloVPN exclusions are disabled. The list is saved.</source>
+        <translation>Исключения ZloVPN отключены. Список сохранён.</translation>
+    </message>
+    <message>
+        <source>ZloVPN exclusions are enabled. Addresses from this list will open directly when connected.</source>
+        <translation>Исключения ZloVPN включены. Адреса из списка будут открываться напрямую при подключении.</translation>
+    </message>
+    <message>
+        <source>Failed to load the exclusions list</source>
+        <translation>Не удалось загрузить список исключений</translation>
+    </message>
+    <message>
+        <source>No connection to the ZloVPN server</source>
+        <translation>Нет соединения с сервером ZloVPN</translation>
     </message>
 </context>
 </TS>

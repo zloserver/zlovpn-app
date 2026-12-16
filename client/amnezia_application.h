@@ -23,6 +23,7 @@
 #include "ui/controllers/connectionController.h"
 #include "ui/controllers/importController.h"
 #include "ui/controllers/pageController.h"
+#include "ui/controllers/routingProfileController.h"
 #include "ui/controllers/settingsController.h"
 #include "ui/controllers/sitesController.h"
 #include "ui/controllers/systemController.h"
@@ -32,6 +33,7 @@
 #include "ui/models/languageModel.h"
 #include "ui/models/protocols/cloakConfigModel.h"
 #include "ui/models/regionsModel.h"
+#include "ui/models/routingProfileRulesModel.h"
 #ifndef Q_OS_ANDROID
 #include "ui/notificationhandler.h"
 #endif
@@ -103,6 +105,7 @@ private:
     QSharedPointer<AvailableProtocolsModel> m_selectedServerProtocolsModel;
     QSharedPointer<ContainersModel> m_containersModel;
     QSharedPointer<RegionsModel> m_regionsModel;
+    QSharedPointer<RoutingProfileRulesModel> m_routingProfileRulesModel;
     QSharedPointer<ContainersModel> m_defaultServerContainersModel;
     QSharedPointer<ServersModel> m_serversModel;
     QSharedPointer<LanguageModel> m_languageModel;
@@ -133,6 +136,7 @@ private:
 #endif
 
     QScopedPointer<ConnectionController> m_connectionController;
+    QSharedPointer<RoutingProfileController> m_routingProfileController;
     QScopedPointer<PageController> m_pageController;
     QSharedPointer<ImportController> m_importController;
     QScopedPointer<SettingsController> m_settingsController;

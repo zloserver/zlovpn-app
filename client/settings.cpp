@@ -391,6 +391,24 @@ bool Settings::isExcludeLocalNetworks() const { return value("Conf/excludeLocalN
 
 void Settings::setExcludeLocalNetworks(bool enabled) { setValue("Conf/excludeLocalNetworks", enabled); }
 
+std::optional<bool> Settings::providerRoutingEnabled(const QString &profileId) const {
+    if (profileId.isEmpty())
+        return std::nullopt;
+    const QVariantMap prefs = value("Conf/providerRoutingEnabled").toMap();
+    if (!prefs.contains(profileId))
+        return std::nullopt;
+    return prefs.value(profileId).toBool();
+}
+
+void Settings::setProviderRoutingEnabled(const QString &profileId, bool enabled) {
+    if (profileId.isEmpty())
+        return;
+    QVariantMap prefs = value("Conf/providerRoutingEnabled").toMap();
+    prefs.insert(profileId, enabled);
+    setValue("Conf/providerRoutingEnabled", prefs);
+    m_settings.sync();
+}
+
 QString Settings::getUserToken() { return value("User/token", "").toString(); }
 
 void Settings::setUserToken(QString token) {

@@ -358,6 +358,9 @@ void AmneziaApplication::initModels() {
     m_engine->rootContext()->setContextProperty("RegionsModel", m_regionsModel.get());
     m_regionsModel->resetModel();
 
+    m_routingProfileRulesModel.reset(new RoutingProfileRulesModel(this));
+    m_engine->rootContext()->setContextProperty("RoutingProfileRulesModel", m_routingProfileRulesModel.get());
+
     m_languageModel.reset(new LanguageModel(m_settings, this));
     m_engine->rootContext()->setContextProperty("LanguageModel", m_languageModel.get());
 
@@ -428,9 +431,16 @@ void AmneziaApplication::initControllers() {
     m_importController.reset(new ImportController(m_serversModel, m_containersModel, m_settings));
     m_engine->rootContext()->setContextProperty("ImportController", m_importController.get());
 
-    m_connectionController.reset(new ConnectionController(m_importController, m_authController, m_regionsModel,
-                                                          m_serversModel, m_containersModel, m_clientManagementModel,
-                                                          m_vpnConnection, m_settings));
+    m_routingProfileController.reset(new RoutingProfileController(
+            m_authController, m_regionsModel, m_sitesModel, m_routingProfileRulesModel, m_settings));
+    m_engine->rootContext()->setContextProperty("RoutingProfileController", m_routingProfileController.get());
+    connect(m_settings.get(), &Settings::settingsCleared, m_routingProfileController.get(),
+            &RoutingProfileController::onSettingsCleared);
+
+    m_connectionController.reset(new ConnectionController(m_importController, m_authController,
+                                                          m_routingProfileController, m_regionsModel, m_serversModel,
+                                                          m_containersModel, m_clientManagementModel, m_vpnConnection,
+                                                          m_settings));
     m_engine->rootContext()->setContextProperty("ConnectionController", m_connectionController.get());
 
     connect(m_connectionController.get(), qOverload<const QString &>(&ConnectionController::connectionErrorOccurred),
@@ -445,6 +455,9 @@ void AmneziaApplication::initControllers() {
                 emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Disconnected);
             });
 
+    connect(m_connectionController.get(), &ConnectionController::connectionNoticeOccurred, this,
+            [this](const QString &message) { emit m_pageController->showNotificationMessage(message); });
+
     connect(m_connectionController.get(), &ConnectionController::splitTunnelingFailed, this,
             [this]() { emit m_pageController->showSplitTunnelingFailed(); });
 
@@ -456,6 +469,8 @@ void AmneziaApplication::initControllers() {
 
     connect(this, &AmneziaApplication::translationsUpdated, m_connectionController.get(),
             &ConnectionController::onTranslationsUpdated);
+    connect(this, &AmneziaApplication::translationsUpdated, m_routingProfileController.get(),
+            &RoutingProfileController::onTranslationsUpdated);
 
     m_settingsController.reset(new SettingsController(m_serversModel, m_containersModel, m_languageModel, m_sitesModel,
                                                       m_appSplitTunnelingModel, m_settings));

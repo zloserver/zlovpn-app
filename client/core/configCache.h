@@ -10,6 +10,8 @@
 #include <memory>
 #include <optional>
 
+#include "core/routingProfile.h"
+
 class Settings;
 
 // What the app needs to connect when the ZloVPN API can't be reached (docs: design.md, section 7):
@@ -21,6 +23,8 @@ public:
         QString host;
         QString url;
         QDateTime lastConnectedAt;
+        QString serverId;
+        std::optional<RoutingProfileRef> routingProfile;
     };
 
     explicit ConfigCache(std::shared_ptr<Settings> settings);
@@ -38,10 +42,17 @@ public:
     QDateTime timeLeftFetchedAt() const;
 
     // Called when the VPN reached "Connected" with this config
-    void rememberServer(const QString &regionId, const QString &url);
+    void rememberServer(const QString &regionId, const QString &url, const QString &serverId = {},
+                        const std::optional<RoutingProfileRef> &routingProfile = std::nullopt);
     // Most recently connected first, without entries older than 30 days
     QList<Server> servers(const QString &regionId) const;
     bool hasServers() const;
+
+    // Provider routing profiles cached per account and profile id (wiped on account change / logout)
+    void saveRoutingProfile(const RoutingProfile &profile);
+    std::optional<RoutingProfile> routingProfile(const QString &profileId) const;
+    std::optional<RoutingProfile> routingProfile(const QString &profileId, int version) const;
+    void forgetRoutingProfile(const QString &profileId);
 
     void clear();
 

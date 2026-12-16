@@ -7,6 +7,7 @@
 #include <QMutex>
 #include <optional>
 #include "core/configCache.h"
+#include "core/routingProfile.h"
 #include "errorParser.h"
 #include "settings.h"
 #include "vpnconnection.h"
@@ -17,7 +18,7 @@ struct Response {
     int statusCode;
     std::optional<Errors> errors{};
 
-    static bool isOk(int statusCode) { return (statusCode / 100) == 2; }
+    static bool isOk(int statusCode) { return (statusCode / 100) == 2 || statusCode == 304; }
     [[nodiscard]] bool isOk() const { return isOk(statusCode) && !errors.has_value(); }
 };
 
@@ -56,7 +57,8 @@ struct RegionInfo {
 
 public:
     bool operator==(const RegionInfo &other) const {
-        return id == other.id && countryCode == other.countryCode && countryName == other.countryName;
+        return id == other.id && countryCode == other.countryCode && countryName == other.countryName &&
+               routingProfiles == other.routingProfiles;
     }
 
     bool operator!=(const RegionInfo &other) const { return !(*this == other); }
@@ -64,7 +66,15 @@ public:
     QString id;
     QString countryCode;
     QString countryName;
+    QList<RoutingProfileRef> routingProfiles;
 };
+
+struct ConnectResult {
+    QString url;
+    QString serverId;
+    std::optional<RoutingProfileRef> routingProfile;
+};
+Q_DECLARE_METATYPE(ConnectResult)
 
 class ServerStringRequest : public QObject {
     Q_OBJECT
@@ -73,7 +83,19 @@ public:
     explicit ServerStringRequest(QObject *parent = nullptr) : QObject{parent} {};
 
 signals:
-    void stringArrived(const QString connectionString);
+    void connectionArrived(const ConnectResult &result);
+    void errorOccurred(const Errors errors);
+};
+
+class RoutingProfileRequest : public QObject {
+    Q_OBJECT
+
+public:
+    explicit RoutingProfileRequest(QObject *parent = nullptr) : QObject{parent} {};
+
+signals:
+    void profileArrived(const RoutingProfile &profile);
+    void notModified();
     void errorOccurred(const Errors errors);
 };
 
@@ -133,7 +155,12 @@ public slots:
     void refreshUserInfo();
     void refreshServers();
 
-    void getServerConnectionString(const QString &serverId, ServerStringRequest *stringRequest);
+    void getServerConnectionString(const QString &regionId, ServerStringRequest *stringRequest,
+                                   const QString &routingMode = QStringLiteral("profile"),
+                                   const QString &preferredServerId = {});
+    void fetchRoutingProfile(const QString &profileId, RoutingProfileRequest *profileRequest,
+                             const QString &ifNoneMatch = {});
+    void forgetRoutingProfile(const QString &profileId);
     void openPaymentLink();
 
     bool isSpikeReady();

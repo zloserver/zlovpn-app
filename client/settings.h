@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <optional>
 
 #include "containers/containers_defs.h"
 #include "core/defs.h"
@@ -152,6 +153,11 @@ public:
     // "Exclude local networks" (docs: design.md, section 8)
     bool isExcludeLocalNetworks() const;
     void setExcludeLocalNetworks(bool enabled);
+
+    // Explicit user preference for provider routing profiles ("ZloVPN exclusions");
+    // empty when the user has not explicitly chosen yet (falls back to profile's defaultEnabled)
+    std::optional<bool> providerRoutingEnabled(const QString &profileId) const;
+    void setProviderRoutingEnabled(const QString &profileId, bool enabled);
     QString getInstallationUuid(const bool needCreate);
 
     void resetGatewayEndpoint();
