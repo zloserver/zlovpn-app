@@ -278,8 +278,9 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
 
     appendSplitTunnelingConfig();
 
-    // Defense in depth: never leave provider Xray "direct" rules on Desktop (routing loop / Kill Switch)
-    // or in "only selected sites through VPN" mode (splitTunnelType == 1)
+    // Defense in depth: never leave provider Xray "direct" rules where Xray can't go around the TUN (Linux)
+    // or in "only selected sites through VPN" mode (splitTunnelType == 1). On macOS and Windows XrayProtocol also
+    // drops them when the physical interface is unknown or the Kill Switch can't let them through.
     if (!XrayRouting::isPlatformSupported() ||
         m_vpnConfiguration.value(config_key::splitTunnelType).toInt() == Settings::RouteMode::VpnOnlyForwardSites) {
         for (const Proto proto : {Proto::Xray, Proto::SSXray}) {
@@ -336,6 +337,28 @@ void VpnConnection::createProtocolConnections() {
     connect(m_vpnProtocol.data(), SIGNAL(connectionStateChanged(Vpn::ConnectionState)), this,
             SLOT(onConnectionStateChanged(Vpn::ConnectionState)));
     connect(m_vpnProtocol.data(), SIGNAL(bytesChanged(quint64, quint64)), this, SLOT(onBytesChanged(quint64, quint64)));
+    connect(m_vpnProtocol.data(), &VpnProtocol::providerRoutingUnavailable, this,
+            &VpnConnection::providerRoutingUnavailable);
+    connect(m_vpnProtocol.data(), &VpnProtocol::routeGatewayChanged, this, &VpnConnection::removeExcludedRoutes);
+}
+
+// The network changed: the excluded sites and local networks still go to the gateway of the old one. They are added via
+// the new gateway when the protocol reports Connected again, see onConnectionStateChanged
+void VpnConnection::removeExcludedRoutes(const QString &gateway) {
+#ifdef AMNEZIA_DESKTOP
+    if (m_vpnConfiguration.value(config_key::splitTunnelType).toInt() != Settings::VpnAllExceptSites)
+        return;
+
+    QStringList networks;
+    if (m_settings->isSitesSplitTunnelingEnabled() && m_settings->routeMode() == Settings::VpnAllExceptSites)
+        networks += m_settings->getVpnIps(Settings::VpnAllExceptSites);
+    if (m_settings->isExcludeLocalNetworks())
+        networks += SplitTunnelPolicy::localUnicastNetworks();
+    if (!networks.isEmpty())
+        IpcClient::Interface()->routeDeleteList(gateway, networks);
+#else
+    Q_UNUSED(gateway);
+#endif
 }
 
 void VpnConnection::appendKillSwitchConfig() {

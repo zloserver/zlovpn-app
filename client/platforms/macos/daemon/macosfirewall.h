@@ -87,6 +87,11 @@ public:
     static void addToAnchorTable(const QString &anchor, const QString &table, const QStringList &items);
     static void deleteFromAnchorTable(const QString &anchor, const QString &table, const QStringList &items);
     static void setAnchorWithRules(const QString &anchor, bool enabled, const QStringList &rules);
+    // "ZloVPN exclusions": the traffic Xray sends around the tunnel. pf recognizes it by the group of the process, so
+    // the executable gets a setgid bit with our own gid. The bit is lost with every update of the app, set it before
+    // each start of Xray; false when that is impossible (the app runs from a disk image).
+    static bool setDirectTrafficGroup(const QString &executable);
+    static void allowDirectTraffic(bool allowed);
     static void ensureRootAnchorPriority();
     static void installRootAnchors();
 };

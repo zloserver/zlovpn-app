@@ -203,6 +203,10 @@
         <translation>Не удалось загрузить исключения ZloVPN, подключение без них</translation>
     </message>
     <message>
+        <source>Failed to turn on ZloVPN exclusions, connecting without them</source>
+        <translation>Не удалось включить исключения ZloVPN, подключение без них</translation>
+    </message>
+    <message>
         <source>Saved ZloVPN exclusions are unavailable, connecting without them</source>
         <translation>Сохранённые исключения ZloVPN недоступны, подключение без них</translation>
     </message>
@@ -5365,8 +5369,8 @@ This means that AmneziaWG keeps the fast performance of the original while addin
 <context>
     <name>RoutingProfileController</name>
     <message>
-        <source>Available on Android and iOS</source>
-        <translation>Доступно на Android и iOS</translation>
+        <source>Not available on this platform</source>
+        <translation>Недоступно на этой платформе</translation>
     </message>
     <message>
         <source>Inactive in &quot;only selected sites&quot; mode</source>
@@ -5381,8 +5385,8 @@ This means that AmneziaWG keeps the fast performance of the original while addin
         <translation>Выключены</translation>
     </message>
     <message>
-        <source>ZloVPN exclusions are currently available on Android and iOS only.</source>
-        <translation>Исключения ZloVPN пока доступны только на Android и iOS.</translation>
+        <source>ZloVPN exclusions are not available on this platform yet.</source>
+        <translation>Исключения ZloVPN пока недоступны на этой платформе.</translation>
     </message>
     <message>
         <source>ZloVPN exclusions are inactive while &quot;only selected sites through VPN&quot; mode is enabled.</source>

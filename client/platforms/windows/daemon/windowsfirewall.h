@@ -31,7 +31,8 @@ class WindowsFirewall final : public QObject {
   static WindowsFirewall* instance();
   bool init();
 
-  bool enableKillSwitch(int vpnAdapterIndex);
+  // directApp: the program whose traffic may go around the tunnel ("ZloVPN exclusions")
+  bool enableKillSwitch(int vpnAdapterIndex, const QString& directApp = QString());
   bool enablePeerTraffic(const InterfaceConfig& config);
   bool disablePeerTraffic(const QString& pubkey);
   bool disableKillSwitch();
@@ -48,6 +49,7 @@ class WindowsFirewall final : public QObject {
 
   bool allowTrafficForAppOnAll(const QString& exePath, int weight,
                                const QString& title);
+  bool allowDirectApp(const QString& exePath);
   bool blockTrafficTo(const QList<IPAddress>& range, uint8_t weight,
                       const QString& title, const QString& peer = QString());
   bool blockTrafficTo(const IPAddress& addr, uint8_t weight,

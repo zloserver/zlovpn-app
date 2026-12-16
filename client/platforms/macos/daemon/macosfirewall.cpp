@@ -36,12 +36,23 @@
 #include <QProcess>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
+#include <QScopeGuard>
+
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define BRAND_IDENTIFIER "amn"
 
 namespace
 {
     Logger logger("MacOSFirewall");
+
+    // "ZLOV". pf and chown take a bare number, so no group has to be created in the system and cleaned up later
+    constexpr gid_t kDirectTrafficGid = 0x5A4C4F56;
 } // namespace
 
 #include "macosfirewall.h"
@@ -226,6 +237,45 @@ void MacOSFirewall::addToAnchorTable(const QString &anchor, const QString &table
 void MacOSFirewall::deleteFromAnchorTable(const QString &anchor, const QString &table, const QStringList &items)
 {
     execute(QStringLiteral("pfctl -q -a '%1/%2' -t '%3' -T delete %4").arg(kRootAnchor, anchor, table, items.join(' ')), true);
+}
+
+bool MacOSFirewall::setDirectTrafficGroup(const QString &executable)
+{
+    // The app's folder belongs to the user while we are root: work with the opened file and don't follow links, or
+    // another file could be put in its place
+    const int fd = ::open(QFile::encodeName(executable).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        logger.error() << "Failed to open" << executable << strerror(errno);
+        return false;
+    }
+    auto guard = qScopeGuard([&] { ::close(fd); });
+
+    struct stat info;
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1) {
+        logger.error() << "Not a regular file:" << executable;
+        return false;
+    }
+    if (info.st_gid == kDirectTrafficGid && (info.st_mode & S_ISGID))
+        return true;
+
+    // the owner stays the same, so that the app can still be updated and removed; chown drops setgid, hence the order
+    if (::fchown(fd, static_cast<uid_t>(-1), kDirectTrafficGid) != 0
+        || ::fchmod(fd, (info.st_mode & (S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH)) | S_ISGID) != 0) {
+        logger.error() << "Failed to set the direct traffic group of" << executable << strerror(errno);
+        return false;
+    }
+    logger.info() << "Set the direct traffic group of" << executable;
+    return true;
+}
+
+void MacOSFirewall::allowDirectTraffic(bool allowed)
+{
+    const QString anchor = QStringLiteral("305.allowDirect");
+    if (!allowed)
+        return disableAnchor(anchor);
+    // IPv4 only, as IPv6 is blocked in the tunnel as well. DNS is still blocked by 310.blockDNS that goes after
+    setAnchorWithRules(anchor, true,
+                       { QStringLiteral("pass out inet proto { tcp, udp } group %1 flags any no state").arg(kDirectTrafficGid) });
 }
 
 void MacOSFirewall::setAnchorWithRules(const QString &anchor, bool enabled, const QStringList &ruleList)

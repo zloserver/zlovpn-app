@@ -4,6 +4,9 @@
 #include "openvpnprotocol.h"
 #include "QProcess"
 #include "containers/containers_defs.h"
+#include "core/networkUtilities.h"
+
+#include <QTimer>
 
 class XrayProtocol : public VpnProtocol
 {
@@ -22,8 +25,21 @@ protected:
     QJsonObject m_xrayConfig;
 
 private:
-    static QString xrayExecPath();
     static QString tun2SocksExecPath();
+
+    bool isKillSwitchEnabled() const;
+    QList<QHostAddress> tunnelDns() const;
+    bool prepareXrayDirect();
+    void checkDirectOutbound();
+
+    ErrorCode launchXray();
+    void onXrayFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void stopXrayProcess();
+    void restartXray();
+    void scheduleXrayRestart();
+
+    void checkNetwork();
+    void moveToNetwork(const DefaultRoute &route);
 private:
     int m_localPort;
     QString m_remoteHost;
@@ -38,6 +54,24 @@ private:
 #endif
     QTemporaryFile m_xrayCfgFile;
 
+    // the network the server route and the "direct" outbound are tied to
+    DefaultRoute m_defaultRoute;
+    DefaultRoute m_pendingRoute;
+    bool m_networkLost = false;
+    bool m_serverRouteSeen = false;
+    QTimer m_networkTimer;
+
+    // "direct" outbound is in use and the kill switch has to let it through
+    bool m_xrayDirect = false;
+
+    // The tunnel has been up. From now on a failed Xray or tun2socks is restarted, with the kill switch on all along
+    bool m_established = false;
+    bool m_tunnelUp = false;
+    bool m_stopped = false;
+    bool m_stoppingXray = false;
+    int m_xrayRestarts = 0;
+    QTimer m_xrayRestartTimer;
+    QTimer m_tun2SocksRestartTimer;
 };
 
 #endif // XRAYPROTOCOL_H

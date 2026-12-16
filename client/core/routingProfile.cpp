@@ -4,6 +4,8 @@
 #include <QRegularExpression>
 #include <QUrl>
 
+#include <algorithm>
+
 namespace {
     QStringList parseStringList(const QJsonArray &arr) {
         QStringList result;
@@ -21,6 +23,11 @@ namespace {
             return domain;
         const QString decoded = QUrl::fromAce(domain.toUtf8());
         return decoded.isEmpty() ? domain : decoded;
+    }
+
+    bool isDirectOutbound(const QJsonObject &outbound) {
+        return outbound.value(QStringLiteral("tag")).toString() == QStringLiteral("direct") &&
+               outbound.value(QStringLiteral("protocol")).toString() == QStringLiteral("freedom");
     }
 
     bool isProviderDirectRouting(const QJsonObject &routing) {
@@ -83,7 +90,7 @@ RoutingProfile RoutingProfile::fromJson(const QJsonObject &obj) {
 namespace XrayRouting {
 
 bool isPlatformSupported() {
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     return true;
 #else
     return false;
@@ -105,9 +112,7 @@ QJsonObject stripProviderRouting(QJsonObject xrayConfig) {
         QJsonArray cleanedOutbounds;
         bool removedDirect = false;
         for (const QJsonValue &val : outbounds) {
-            const QJsonObject ob = val.toObject();
-            if (ob.value(QStringLiteral("tag")).toString() == QStringLiteral("direct") &&
-                ob.value(QStringLiteral("protocol")).toString() == QStringLiteral("freedom")) {
+            if (isDirectOutbound(val.toObject())) {
                 removedDirect = true;
                 continue;
             }
@@ -184,6 +189,31 @@ QJsonObject applyProviderRouting(QJsonObject xrayConfig, const RoutingProfile &p
         {QStringLiteral("rules"), rules},
     });
 
+    return xrayConfig;
+}
+
+bool hasDirectOutbound(const QJsonObject &xrayConfig) {
+    const QJsonArray outbounds = xrayConfig.value(QStringLiteral("outbounds")).toArray();
+    return std::any_of(outbounds.begin(), outbounds.end(),
+                       [](const QJsonValue &outbound) { return isDirectOutbound(outbound.toObject()); });
+}
+
+QJsonObject bindDirectOutbound(QJsonObject xrayConfig, const QString &interfaceName, const QString &localAddress) {
+    QJsonArray outbounds = xrayConfig.value(QStringLiteral("outbounds")).toArray();
+    for (qsizetype i = 0; i < outbounds.size(); ++i) {
+        QJsonObject outbound = outbounds.at(i).toObject();
+        if (!isDirectOutbound(outbound))
+            continue;
+
+        outbound.insert(QStringLiteral("sendThrough"), localAddress);
+        QJsonObject stream = outbound.value(QStringLiteral("streamSettings")).toObject();
+        QJsonObject sockopt = stream.value(QStringLiteral("sockopt")).toObject();
+        sockopt.insert(QStringLiteral("interface"), interfaceName);
+        stream.insert(QStringLiteral("sockopt"), sockopt);
+        outbound.insert(QStringLiteral("streamSettings"), stream);
+        outbounds.replace(i, outbound);
+    }
+    xrayConfig.insert(QStringLiteral("outbounds"), outbounds);
     return xrayConfig;
 }
 

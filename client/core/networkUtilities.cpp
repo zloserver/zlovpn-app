@@ -10,7 +10,6 @@
     #include <Iptypes.h>
     #include <WinSock2.h>
     #include <winsock.h>
-    #include <QNetworkInterface>
     #include "qendian.h"
 #endif
 #ifdef Q_OS_LINUX
@@ -29,10 +28,15 @@
     #include <netinet/in.h>
     #include <arpa/inet.h>
     #include <net/route.h>
+    #include <net/if.h>
 #endif
 
 #include <QHostAddress>
 #include <QHostInfo>
+#include <QNetworkInterface>
+#include <QtAlgorithms>
+
+#include <functional>
 
 QRegularExpression NetworkUtilities::ipAddressRegExp()
 {
@@ -462,4 +466,218 @@ QString NetworkUtilities::getGatewayAndIface()
 
     return gateway;
 #endif
+}
+
+namespace
+{
+#if defined(Q_OS_WIN) || (defined(Q_OS_MAC) && !defined(Q_OS_IOS))
+    // The interface's IPv4 address in the gateway's subnet, or just its first one
+    QString localAddressFor(const QNetworkInterface &adapter, const QString &gateway)
+    {
+        const QHostAddress gatewayAddress(gateway);
+        QString first;
+        for (const QNetworkAddressEntry &entry : adapter.addressEntries()) {
+            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol) {
+                continue;
+            }
+            if (entry.prefixLength() >= 0 && gatewayAddress.isInSubnet(entry.ip(), entry.prefixLength())) {
+                return entry.ip().toString();
+            }
+            if (first.isEmpty()) {
+                first = entry.ip().toString();
+            }
+        }
+        return first;
+    }
+#endif
+
+#if defined(Q_OS_MAC) && !defined(Q_OS_IOS)
+    struct GatewayRoute
+    {
+        quint32 destination = 0;
+        int prefixLength = 0;
+        QString gateway;
+        unsigned int interfaceIndex = 0;
+        bool scoped = false; // only for sockets bound to the interface
+    };
+
+    // Goes through the IPv4 routes that have an IPv4 gateway until the visitor returns true
+    void visitGatewayRoutes(const std::function<bool(const GatewayRoute &)> &visitor)
+    {
+        int mib[] = { CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY };
+        size_t size = 0;
+        if (sysctl(mib, sizeof(mib) / sizeof(int), nullptr, &size, nullptr, 0) < 0) {
+            return;
+        }
+        size += size / 4; // routes may appear between the calls
+        QByteArray buffer(static_cast<qsizetype>(size), 0);
+        if (sysctl(mib, sizeof(mib) / sizeof(int), buffer.data(), &size, nullptr, 0) < 0) {
+            return;
+        }
+
+        const char *end = buffer.constData() + size;
+        for (const char *position = buffer.constData(); position + sizeof(rt_msghdr) <= end;) {
+            const auto *message = reinterpret_cast<const rt_msghdr *>(position);
+            if (message->rtm_msglen < sizeof(rt_msghdr) || position + message->rtm_msglen > end) {
+                return;
+            }
+            const char *address = position + sizeof(rt_msghdr);
+            position += message->rtm_msglen;
+
+            const sockaddr *addresses[RTAX_MAX] = {};
+            for (int i = 0; i < RTAX_MAX; i++) {
+                if (!(message->rtm_addrs & (1 << i)) || address >= position) {
+                    continue;
+                }
+                addresses[i] = reinterpret_cast<const sockaddr *>(address);
+                const int length = addresses[i]->sa_len;
+                address += length > 0 ? 1 + ((length - 1) | (sizeof(quint32) - 1)) : sizeof(quint32);
+            }
+
+            const sockaddr *destination = addresses[RTAX_DST];
+            const sockaddr *gateway = addresses[RTAX_GATEWAY];
+            if (!destination || destination->sa_family != AF_INET || !gateway || gateway->sa_family != AF_INET) {
+                continue;
+            }
+
+            GatewayRoute route;
+            route.destination = ntohl(reinterpret_cast<const sockaddr_in *>(destination)->sin_addr.s_addr);
+            route.gateway = QHostAddress(ntohl(reinterpret_cast<const sockaddr_in *>(gateway)->sin_addr.s_addr)).toString();
+            route.interfaceIndex = message->rtm_index;
+            route.scoped = message->rtm_flags & RTF_IFSCOPE;
+            route.prefixLength = 32;
+            if (const sockaddr *mask = addresses[RTAX_NETMASK]; mask && !(message->rtm_flags & RTF_HOST)) {
+                // cut after the last non-zero byte, so 0.0.0.0 is an empty one
+                quint32 bits = 0;
+                const int offset = offsetof(sockaddr_in, sin_addr);
+                for (int i = 0; i < 4 && offset + i < mask->sa_len; i++) {
+                    bits |= static_cast<quint32>(reinterpret_cast<const uchar *>(mask)[offset + i]) << (24 - 8 * i);
+                }
+                route.prefixLength = qPopulationCount(bits);
+            }
+            if (visitor(route)) {
+                return;
+            }
+        }
+    }
+#endif
+
+#ifdef Q_OS_WIN
+    // Goes through the IPv4 routes until the visitor returns true
+    void visitRoutes(const std::function<bool(const MIB_IPFORWARD_ROW2 &)> &visitor)
+    {
+        PMIB_IPFORWARD_TABLE2 table = nullptr;
+        if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR) {
+            qDebug() << "GetIpForwardTable2 failed";
+            return;
+        }
+        for (ULONG i = 0; i < table->NumEntries; i++) {
+            if (visitor(table->Table[i])) {
+                break;
+            }
+        }
+        FreeMibTable(table);
+    }
+
+    QString nextHop(const MIB_IPFORWARD_ROW2 &row)
+    {
+        return QHostAddress(qFromBigEndian<quint32>(row.NextHop.Ipv4.sin_addr.s_addr)).toString();
+    }
+#endif
+} // namespace
+
+DefaultRoute NetworkUtilities::getDefaultRoute()
+{
+#ifdef Q_OS_WIN
+    DefaultRoute best;
+    ULONG64 bestMetric = 0;
+    NET_IFINDEX bestIndex = 0;
+    visitRoutes([&](const MIB_IPFORWARD_ROW2 &row) {
+        if (row.DestinationPrefix.PrefixLength != 0 || row.NextHop.Ipv4.sin_addr.s_addr == 0) {
+            return false;
+        }
+        MIB_IPINTERFACE_ROW ipInterface;
+        InitializeIpInterfaceEntry(&ipInterface);
+        ipInterface.Family = AF_INET;
+        ipInterface.InterfaceLuid = row.InterfaceLuid;
+        if (GetIpInterfaceEntry(&ipInterface) != NO_ERROR || !ipInterface.Connected) {
+            return false;
+        }
+        // the index settles a tie, or the answer would jump between two equal routes
+        const ULONG64 metric = static_cast<ULONG64>(row.Metric) + ipInterface.Metric;
+        if (best.isValid() && (metric > bestMetric || (metric == bestMetric && row.InterfaceIndex > bestIndex))) {
+            return false;
+        }
+
+        const QNetworkInterface adapter = QNetworkInterface::interfaceFromIndex(static_cast<int>(row.InterfaceIndex));
+        DefaultRoute route;
+        route.gateway = nextHop(row);
+        route.interfaceName = adapter.humanReadableName();
+        route.localAddress = localAddressFor(adapter, route.gateway);
+        if (route.isValid()) {
+            best = route;
+            bestMetric = metric;
+            bestIndex = row.InterfaceIndex;
+        }
+        return false;
+    });
+    return best;
+#elif defined(Q_OS_MAC) && !defined(Q_OS_IOS)
+    DefaultRoute scopedRoute;
+    DefaultRoute mainRoute;
+    visitGatewayRoutes([&](const GatewayRoute &gatewayRoute) {
+        if (gatewayRoute.destination != 0 || gatewayRoute.prefixLength != 0) {
+            return false;
+        }
+        const QNetworkInterface adapter =
+                QNetworkInterface::interfaceFromIndex(static_cast<int>(gatewayRoute.interfaceIndex));
+        // another VPN: the physical network is under it
+        if (adapter.name().startsWith(QLatin1String("utun"))) {
+            return false;
+        }
+        DefaultRoute route;
+        route.gateway = gatewayRoute.gateway;
+        route.interfaceName = adapter.name();
+        route.localAddress = localAddressFor(adapter, route.gateway);
+        if (!route.isValid()) {
+            return false;
+        }
+        // every active interface has its own scoped default route, the main one is not scoped
+        if (!gatewayRoute.scoped) {
+            mainRoute = route;
+            return true;
+        }
+        if (!scopedRoute.isValid()) {
+            scopedRoute = route;
+        }
+        return false;
+    });
+    return mainRoute.isValid() ? mainRoute : scopedRoute;
+#else
+    return {};
+#endif
+}
+
+bool NetworkUtilities::hasHostRoute(const QString &address, const QString &gateway)
+{
+    bool found = false;
+#ifdef Q_OS_WIN
+    const quint32 destination = QHostAddress(address).toIPv4Address();
+    visitRoutes([&](const MIB_IPFORWARD_ROW2 &row) {
+        found = row.DestinationPrefix.PrefixLength == 32
+                && qFromBigEndian<quint32>(row.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr) == destination
+                && nextHop(row) == gateway;
+        return found;
+    });
+#elif defined(Q_OS_MAC) && !defined(Q_OS_IOS)
+    const quint32 destination = QHostAddress(address).toIPv4Address();
+    visitGatewayRoutes([&](const GatewayRoute &route) {
+        found = route.destination == destination && route.prefixLength == 32 && route.gateway == gateway;
+        return found;
+    });
+#else
+    Q_UNUSED(address);
+    Q_UNUSED(gateway);
+#endif
+    return found;
 }

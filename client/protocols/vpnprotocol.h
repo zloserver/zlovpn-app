@@ -71,6 +71,10 @@ signals:
     void connectionStateChanged(Vpn::ConnectionState state);
     void timeoutTimerEvent();
     void protocolError(amnezia::ErrorCode e);
+    // the physical network changed while connected, routeGateway() is already the new one
+    void routeGatewayChanged(const QString &previousGateway);
+    // "ZloVPN exclusions" can't work in this connection, it goes on without them
+    void providerRoutingUnavailable();
 
 public slots:
     virtual void onTimeout(); // todo: remove?

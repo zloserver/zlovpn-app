@@ -196,9 +196,22 @@ void IpcServer::setLogsEnabled(bool enabled) {
     }
 }
 
+bool IpcServer::prepareXrayDirect() {
+    // the path is the service's own: a client could ask to let any program through
+    const QString xray = Utils::xrayPath();
+#if defined(Q_OS_WIN)
+    return QFileInfo::exists(xray);
+#elif defined(Q_OS_MACOS)
+    return MacOSFirewall::setDirectTrafficGroup(xray);
+#else
+    return false;
+#endif
+}
+
 bool IpcServer::enableKillSwitch(const QJsonObject &configStr, int vpnAdapterIndex) {
+    const bool xrayDirect = configStr.value("xrayDirect").toBool();
 #ifdef Q_OS_WIN
-    return WindowsFirewall::instance()->enableKillSwitch(vpnAdapterIndex);
+    return WindowsFirewall::instance()->enableKillSwitch(vpnAdapterIndex, xrayDirect ? Utils::xrayPath() : QString());
 #endif
 
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
@@ -230,6 +243,7 @@ bool IpcServer::enableKillSwitch(const QJsonObject &configStr, int vpnAdapterInd
 #endif
 
 #ifdef Q_OS_LINUX
+    Q_UNUSED(xrayDirect);
     // double-check + ensure our firewall is installed and enabled
     LinuxFirewall::setAnchorEnabled(LinuxFirewall::Both, QStringLiteral("000.allowLoopback"), true);
     LinuxFirewall::setAnchorEnabled(LinuxFirewall::Both, QStringLiteral("100.blockAll"), blockAll);
@@ -272,6 +286,7 @@ bool IpcServer::enableKillSwitch(const QJsonObject &configStr, int vpnAdapterInd
     MacOSFirewall::setAnchorEnabled(QStringLiteral("250.blockIPv6"), true);
     MacOSFirewall::setAnchorEnabled(QStringLiteral("290.allowDHCP"), true);
     MacOSFirewall::setAnchorEnabled(QStringLiteral("300.allowLAN"), true);
+    MacOSFirewall::allowDirectTraffic(xrayDirect);
 
     QStringList dnsServers;
     dnsServers.append(configStr.value(amnezia::config_key::dns1).toString());

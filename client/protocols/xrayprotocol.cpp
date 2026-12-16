@@ -2,6 +2,8 @@
 
 #include "containers/containers_defs.h"
 #include "core/networkUtilities.h"
+#include "core/routingProfile.h"
+#include "settings.h"
 #include "utilities.h"
 
 #include <QCryptographicHash>
@@ -12,6 +14,10 @@
 #include <QNetworkInterface>
 
 namespace {
+constexpr int kNetworkCheckInterval = 1000;
+constexpr int kRestartDelay = 1000;
+constexpr int kMaxRestartDelay = 10000;
+
 bool includesPort(const QJsonValue &value, int port) {
     if (value.isDouble()) {
         return value.toInt() == port;
@@ -108,7 +114,12 @@ bool prepareDesktopSocksInbound(QJsonObject &config, int localPort) {
     return true;
 }
 
-QJsonObject prepareDesktopXrayConfig(QJsonObject config, const QString &remoteHost, const QString &remoteAddress, int localPort) {
+QJsonObject prepareDesktopXrayConfig(QJsonObject config, const QString &remoteHost, const QString &remoteAddress, int localPort,
+                                     const DefaultRoute &defaultRoute) {
+    if (defaultRoute.isValid() && XrayRouting::hasDirectOutbound(config)) {
+        config = XrayRouting::bindDirectOutbound(config, defaultRoute.interfaceName, defaultRoute.localAddress);
+    }
+
     if (!remoteHost.isEmpty() && !remoteAddress.isEmpty() && remoteHost != remoteAddress) {
         QJsonArray outbounds = config.value("outbounds").toArray();
         for (qsizetype i = 0; i < outbounds.size(); ++i) {
@@ -148,10 +159,21 @@ QJsonObject prepareDesktopXrayConfig(QJsonObject config, const QString &remoteHo
 
 XrayProtocol::XrayProtocol(const QJsonObject &configuration, QObject *parent) : VpnProtocol(configuration, parent) {
     readXrayConfiguration(configuration);
-    m_routeGateway = NetworkUtilities::getGatewayAndIface();
+    m_defaultRoute = NetworkUtilities::getDefaultRoute();
+    m_routeGateway = m_defaultRoute.isValid() ? m_defaultRoute.gateway : NetworkUtilities::getGatewayAndIface();
     m_vpnGateway = amnezia::protocols::xray::defaultLocalAddr;
     m_vpnLocalAddress = amnezia::protocols::xray::defaultLocalAddr;
     m_t2sProcess = IpcClient::InterfaceTun2Socks();
+
+    m_networkTimer.setInterval(kNetworkCheckInterval);
+    connect(&m_networkTimer, &QTimer::timeout, this, [this]() { checkNetwork(); });
+    m_xrayRestartTimer.setSingleShot(true);
+    connect(&m_xrayRestartTimer, &QTimer::timeout, this, [this]() { restartXray(); });
+    m_tun2SocksRestartTimer.setSingleShot(true);
+    connect(&m_tun2SocksRestartTimer, &QTimer::timeout, this, [this]() {
+        qInfo() << "Restarting tun2socks";
+        m_t2sProcess->start();
+    });
 }
 
 XrayProtocol::~XrayProtocol() {
@@ -161,38 +183,21 @@ XrayProtocol::~XrayProtocol() {
 }
 
 ErrorCode XrayProtocol::start() {
-    qDebug().noquote() << "XrayProtocol xrayExecPath():" << xrayExecPath();
+    const QString xrayPath = Utils::xrayPath();
+    qDebug().noquote() << "XrayProtocol xrayPath():" << xrayPath;
 
-    if (!QFileInfo::exists(xrayExecPath())) {
+    if (!QFileInfo::exists(xrayPath)) {
         setLastError(ErrorCode::XrayExecutableMissing);
         return lastError();
     }
 
-    const QJsonObject config = prepareDesktopXrayConfig(m_xrayConfig, m_remoteHost, m_remoteAddress, m_localPort);
-    if (config.isEmpty()) {
-        qWarning() << "Xray profile has no compatible SOCKS listener for tun2socks at 127.0.0.1:" << m_localPort;
-        return ErrorCode::XraySocksInboundUnavailable;
+    checkDirectOutbound();
+
+    if (Utils::processIsRunning(Utils::executable(xrayPath, true))) {
+        Utils::killProcessByName(Utils::executable(xrayPath, true));
     }
-
-    if (Utils::processIsRunning(Utils::executable(xrayExecPath(), true))) {
-        Utils::killProcessByName(Utils::executable(xrayExecPath(), true));
-    }
-
-#ifdef QT_DEBUG
-    m_xrayCfgFile.setAutoRemove(false);
-#endif
-    m_xrayCfgFile.open();
-    m_xrayCfgFile.write(QJsonDocument(config).toJson());
-    m_xrayCfgFile.close();
-
-    QStringList args = QStringList() << "-c" << m_xrayCfgFile.fileName() << "-format=json";
-
-    qDebug().noquote() << "XrayProtocol::start()" << xrayExecPath() << args.join(" ");
 
     m_xrayProcess.setProcessChannelMode(QProcess::MergedChannels);
-
-    m_xrayProcess.setProgram(xrayExecPath());
-    m_xrayProcess.setArguments(args);
 
     connect(&m_xrayProcess, &QProcess::readyReadStandardOutput, this, [this]() {
 #ifdef QT_DEBUG
@@ -201,30 +206,221 @@ ErrorCode XrayProtocol::start() {
     });
 
     connect(&m_xrayProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this](int exitCode, QProcess::ExitStatus exitStatus) {
-                qDebug().noquote() << "XrayProtocol finished, exitCode, exitStatus" << exitCode << exitStatus;
-                setConnectionState(Vpn::ConnectionState::Disconnected);
-                if (exitStatus != QProcess::NormalExit) {
-                    emit protocolError(amnezia::ErrorCode::XrayExecutableCrashed);
-                    stop();
-                }
-                if (exitCode != 0) {
-                    emit protocolError(amnezia::ErrorCode::InternalError);
-                    stop();
-                }
-            });
+            [this](int exitCode, QProcess::ExitStatus exitStatus) { onXrayFinished(exitCode, exitStatus); });
 
+    const ErrorCode errorCode = launchXray();
+    if (errorCode != ErrorCode::NoError) {
+        return errorCode;
+    }
+
+    setConnectionState(Vpn::ConnectionState::Connecting);
+    QThread::msleep(1000);
+    return startTun2Sock();
+}
+
+bool XrayProtocol::isKillSwitchEnabled() const {
+    return QVariant(m_configData.value(config_key::killSwitchOption).toString()).toBool();
+}
+
+bool XrayProtocol::prepareXrayDirect() {
+    QRemoteObjectPendingReply<bool> reply = IpcClient::Interface()->prepareXrayDirect();
+    return reply.waitForFinished(5000) && reply.returnValue();
+}
+
+// Keeps the "direct" rules only if their traffic is sure to get out: otherwise it would loop in the TUN or be dropped
+// by the kill switch, and the addresses from the list would not open at all
+void XrayProtocol::checkDirectOutbound() {
+    if (!XrayRouting::hasDirectOutbound(m_xrayConfig)) {
+        return;
+    }
+
+    if (!m_defaultRoute.isValid()) {
+        qWarning() << "No physical interface for direct traffic, connecting without the exclusions";
+    } else if (isKillSwitchEnabled()) {
+        m_xrayDirect = prepareXrayDirect();
+        if (!m_xrayDirect) {
+            qWarning() << "The kill switch can't let direct traffic through, connecting without the exclusions";
+        }
+    } else {
+        m_xrayDirect = true;
+    }
+
+    if (m_xrayDirect) {
+        qInfo() << "Direct traffic goes via" << m_defaultRoute.interfaceName << m_defaultRoute.localAddress;
+    } else {
+        m_xrayConfig = XrayRouting::stripProviderRouting(m_xrayConfig);
+        emit providerRoutingUnavailable();
+    }
+}
+
+ErrorCode XrayProtocol::launchXray() {
+    const QJsonObject config =
+            prepareDesktopXrayConfig(m_xrayConfig, m_remoteHost, m_remoteAddress, m_localPort, m_defaultRoute);
+    if (config.isEmpty()) {
+        qWarning() << "Xray profile has no compatible SOCKS listener for tun2socks at 127.0.0.1:" << m_localPort;
+        return ErrorCode::XraySocksInboundUnavailable;
+    }
+
+#ifdef QT_DEBUG
+    m_xrayCfgFile.setAutoRemove(false);
+#endif
+    m_xrayCfgFile.open();
+    m_xrayCfgFile.resize(0); // the same file is used again after a restart
+    m_xrayCfgFile.write(QJsonDocument(config).toJson());
+    m_xrayCfgFile.close();
+
+    const QString xrayPath = Utils::xrayPath();
+    const QStringList args = QStringList() << "-c" << m_xrayCfgFile.fileName() << "-format=json";
+
+    qDebug().noquote() << "XrayProtocol::launchXray()" << xrayPath << args.join(" ");
+
+    m_xrayProcess.setProgram(xrayPath);
+    m_xrayProcess.setArguments(args);
     m_xrayProcess.start();
     m_xrayProcess.waitForStarted();
 
-    if (m_xrayProcess.state() == QProcess::ProcessState::Running) {
-        setConnectionState(Vpn::ConnectionState::Connecting);
-        QThread::msleep(1000);
-        return startTun2Sock();
-    } else
-        return ErrorCode::XrayExecutableMissing;
+    return m_xrayProcess.state() == QProcess::ProcessState::Running ? ErrorCode::NoError : ErrorCode::XrayExecutableMissing;
 }
 
+void XrayProtocol::onXrayFinished(int exitCode, QProcess::ExitStatus exitStatus) {
+    qDebug().noquote() << "XrayProtocol finished, exitCode, exitStatus" << exitCode << exitStatus;
+    if (m_stoppingXray) {
+        return;
+    }
+    if (m_stopped) {
+        setConnectionState(Vpn::ConnectionState::Disconnected);
+        return;
+    }
+    if (m_established) {
+        // the TUN and the kill switch stay: without Xray the traffic waits instead of going around the tunnel
+        setConnectionState(Vpn::ConnectionState::Reconnecting);
+        scheduleXrayRestart();
+        return;
+    }
+
+    setConnectionState(Vpn::ConnectionState::Disconnected);
+    if (exitStatus != QProcess::NormalExit) {
+        emit protocolError(amnezia::ErrorCode::XrayExecutableCrashed);
+        stop();
+    }
+    if (exitCode != 0) {
+        emit protocolError(amnezia::ErrorCode::InternalError);
+        stop();
+    }
+}
+
+void XrayProtocol::stopXrayProcess() {
+    m_xrayRestartTimer.stop();
+    if (m_xrayProcess.state() == QProcess::NotRunning) {
+        return;
+    }
+    m_stoppingXray = true;
+    m_xrayProcess.kill();
+    m_xrayProcess.waitForFinished(3000);
+    m_stoppingXray = false;
+}
+
+void XrayProtocol::scheduleXrayRestart() {
+    const int delay = qMin(kMaxRestartDelay, kRestartDelay << qMin(m_xrayRestarts, 4));
+    ++m_xrayRestarts;
+    qInfo() << "Restarting Xray in" << delay << "ms";
+    m_xrayRestartTimer.start(delay);
+}
+
+void XrayProtocol::restartXray() {
+    stopXrayProcess();
+    if (m_networkLost) {
+        return; // checkNetwork() starts it when there is a network
+    }
+    // the app may have been updated meanwhile, then it's another executable
+    if (m_xrayDirect && isKillSwitchEnabled() && !prepareXrayDirect()) {
+        qWarning() << "The kill switch can't let direct traffic through, the exclusions won't open";
+    }
+    if (launchXray() != ErrorCode::NoError) {
+        scheduleXrayRestart();
+        return;
+    }
+
+    // it quits at once if the port is taken or the config is wrong
+    QTimer::singleShot(1000, this, [this, pid = m_xrayProcess.processId()]() {
+        if (m_stopped || m_xrayProcess.state() != QProcess::Running || m_xrayProcess.processId() != pid) {
+            return;
+        }
+        m_xrayRestarts = 0;
+        if (m_tunnelUp) {
+            setConnectionState(Vpn::ConnectionState::Connected);
+        }
+    });
+}
+
+// Wi-Fi to Ethernet, another Wi-Fi, waking up. The TUN survives that, but not the route to the server, and the "direct"
+// outbound is tied to an address of the old network
+void XrayProtocol::checkNetwork() {
+    const DefaultRoute route = NetworkUtilities::getDefaultRoute();
+    if (!route.isValid()) {
+        m_pendingRoute = {};
+        if (!m_networkLost) {
+            qInfo() << "The network is lost";
+            m_networkLost = true;
+            setConnectionState(Vpn::ConnectionState::Reconnecting);
+            // the route to the server went away with the interface, so Xray's own connections would loop in the TUN
+            stopXrayProcess();
+        }
+        return;
+    }
+
+    // it may also vanish unnoticed, when the network was lost for less than a check. Counts only if it was there:
+    // a route that can't be added is no reason to restart Xray over and over
+    const bool hasServerRoute = NetworkUtilities::hasHostRoute(m_remoteAddress, route.gateway);
+    m_serverRouteSeen = m_serverRouteSeen || hasServerRoute;
+    const bool serverRouteLost = m_serverRouteSeen && !hasServerRoute;
+
+    if (route == m_defaultRoute && !m_networkLost && !serverRouteLost) {
+        m_pendingRoute = {};
+        return;
+    }
+    // a new network settles in several steps, wait until two checks agree
+    if (route != m_pendingRoute) {
+        m_pendingRoute = route;
+        return;
+    }
+    m_pendingRoute = {};
+    m_networkLost = false;
+    moveToNetwork(route);
+}
+
+void XrayProtocol::moveToNetwork(const DefaultRoute &route) {
+    qInfo() << "Moving Xray from" << m_defaultRoute.interfaceName << m_defaultRoute.localAddress << "to"
+            << route.interfaceName << route.localAddress;
+    setConnectionState(Vpn::ConnectionState::Reconnecting);
+    stopXrayProcess();
+
+    const QString previousGateway = m_routeGateway;
+    m_defaultRoute = route;
+    m_routeGateway = route.gateway;
+    m_serverRouteSeen = false;
+
+    if (m_routeMode != Settings::RouteMode::VpnOnlyForwardSites) {
+        IpcClient::Interface()->routeDeleteList(previousGateway, QStringList() << m_remoteAddress);
+        // the gateway is known, and the detection would find the TUN
+        QRemoteObjectPendingReply<int> reply =
+                IpcClient::Interface()->routeAddList(m_routeGateway, QStringList() << m_remoteAddress, false);
+        reply.waitForFinished(5000);
+    }
+    emit routeGatewayChanged(previousGateway);
+#ifdef Q_OS_MACOS
+    // the new interface may have its own DNS
+    IpcClient::Interface()->updateResolvers("utun22", tunnelDns());
+#endif
+
+    m_xrayRestarts = 0;
+    restartXray();
+}
+
+QList<QHostAddress> XrayProtocol::tunnelDns() const {
+    return { QHostAddress(m_configData.value(config_key::dns1).toString()),
+             QHostAddress(m_configData.value(config_key::dns2).toString()) };
+}
 
 ErrorCode XrayProtocol::startTun2Sock() {
     m_t2sProcess->start();
@@ -240,9 +436,7 @@ ErrorCode XrayProtocol::startTun2Sock() {
         qDebug() << "PrivilegedProcess setConnectionState " << vpnState;
         if (vpnState == Vpn::ConnectionState::Connected) {
             setConnectionState(Vpn::ConnectionState::Connecting);
-            QList<QHostAddress> dnsAddr;
-            dnsAddr.push_back(QHostAddress(m_configData.value(config_key::dns1).toString()));
-            dnsAddr.push_back(QHostAddress(m_configData.value(config_key::dns2).toString()));
+            const QList<QHostAddress> dnsAddr = tunnelDns();
 #ifdef Q_OS_WIN
             QThread::msleep(8000);
 #endif
@@ -258,8 +452,9 @@ ErrorCode XrayProtocol::startTun2Sock() {
 #endif
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
             // killSwitch toggle
-            if (QVariant(m_configData.value(config_key::killSwitchOption).toString()).toBool()) {
+            if (isKillSwitchEnabled()) {
                 m_configData.insert("vpnServer", m_remoteAddress);
+                m_configData.insert("xrayDirect", m_xrayDirect);
                 IpcClient::Interface()->enableKillSwitch(m_configData, 0);
             }
 #endif
@@ -276,8 +471,9 @@ ErrorCode XrayProtocol::startTun2Sock() {
                 for (int j = 0; j < netInterfaces.at(i).addressEntries().size(); j++) {
                     // killSwitch toggle
                     if (m_vpnLocalAddress == netInterfaces.at(i).addressEntries().at(j).ip().toString()) {
-                        if (QVariant(m_configData.value(config_key::killSwitchOption).toString()).toBool()) {
-                            IpcClient::Interface()->enableKillSwitch(QJsonObject(), netInterfaces.at(i).index());
+                        if (isKillSwitchEnabled()) {
+                            IpcClient::Interface()->enableKillSwitch(QJsonObject { { "xrayDirect", m_xrayDirect } },
+                                                                     netInterfaces.at(i).index());
                         }
                         m_configData.insert("vpnAdapterIndex", netInterfaces.at(i).index());
                         m_configData.insert("vpnGateway", m_vpnGateway);
@@ -287,10 +483,34 @@ ErrorCode XrayProtocol::startTun2Sock() {
                 }
             }
 #endif
-            setConnectionState(Vpn::ConnectionState::Connected);
+            m_established = true;
+            m_tunnelUp = true;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+            if (m_defaultRoute.isValid()) {
+                m_networkTimer.start();
+            }
+#endif
+            if (m_xrayProcess.state() == QProcess::Running) {
+                setConnectionState(Vpn::ConnectionState::Connected);
+            }
         }
-#if !defined(Q_OS_MACOS)
+#if defined(Q_OS_MACOS)
+        // Comes after stop() as well, also from the previous connection, hence the checks. The TUN and its routes are
+        // gone with tun2socks: until the new one only the kill switch, if it is on, keeps the traffic from going directly
+        if (vpnState == Vpn::ConnectionState::Disconnected && m_established && !m_stopped) {
+            m_tunnelUp = false;
+            m_networkTimer.stop();
+            setConnectionState(Vpn::ConnectionState::Reconnecting);
+            if (!m_tun2SocksRestartTimer.isActive()) {
+                m_tun2SocksRestartTimer.start(kRestartDelay);
+            }
+        }
+#else
         if (vpnState == Vpn::ConnectionState::Disconnected) {
+            m_established = false;
+            m_tunnelUp = false;
+            m_networkTimer.stop();
+            m_xrayRestartTimer.stop();
             setConnectionState(Vpn::ConnectionState::Disconnected);
             IpcClient::Interface()->deleteTun("tun3");
             IpcClient::Interface()->StartRoutingIpv6();
@@ -303,11 +523,20 @@ ErrorCode XrayProtocol::startTun2Sock() {
 }
 
 void XrayProtocol::stop() {
+    m_stopped = true;
+    m_networkTimer.stop();
+    m_xrayRestartTimer.stop();
+    m_tun2SocksRestartTimer.stop();
+
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
     IpcClient::Interface()->disableKillSwitch();
     IpcClient::Interface()->StartRoutingIpv6();
 #endif
     qDebug() << "XrayProtocol::stop()";
+    if (m_xrayProcess.state() == QProcess::NotRunning) {
+        // it was waiting for a restart or for the network, so onXrayFinished() won't report this
+        setConnectionState(Vpn::ConnectionState::Disconnected);
+    }
     m_xrayProcess.terminate();
     if (m_t2sProcess) {
         m_t2sProcess->stop();
@@ -315,14 +544,6 @@ void XrayProtocol::stop() {
 
 #ifdef Q_OS_WIN
     Utils::signalCtrl(m_xrayProcess.processId(), CTRL_C_EVENT);
-#endif
-}
-
-QString XrayProtocol::xrayExecPath() {
-#ifdef Q_OS_WIN
-    return Utils::executable(QString("xray/xray"), true);
-#else
-    return Utils::executable(QString("xray"), true);
 #endif
 }
 

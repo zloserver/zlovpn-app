@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include <QApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QNetworkInterface>
@@ -158,7 +159,7 @@ bool WindowsFirewall::init() {
     return true;
 }
 
-bool WindowsFirewall::enableKillSwitch(int vpnAdapterIndex) {
+bool WindowsFirewall::enableKillSwitch(int vpnAdapterIndex, const QString &directApp) {
 // Checks if the FW_Rule was enabled succesfully,
 // disables the whole killswitch and returns false if not.
 #define FW_OK(rule)                                                                                                    \
@@ -188,9 +189,31 @@ bool WindowsFirewall::enableKillSwitch(int vpnAdapterIndex) {
     FW_OK(blockTrafficOnPort(53, MED_WEIGHT, "Block all DNS"));
     FW_OK(allowLoopbackTraffic(MED_WEIGHT, "Allow Loopback traffic on device %1"));
 
+    // not FW_OK: without this rule only the exclusions don't open, that's no reason to drop the kill switch
+    if (!directApp.isEmpty() && !allowDirectApp(directApp)) {
+        logger.error() << "Failed to allow direct traffic of" << directApp;
+    }
+
     logger.debug() << "Killswitch on! Rules:" << m_activeRules.length();
     return true;
 #undef FW_OK
+}
+
+bool WindowsFirewall::allowDirectApp(const QString &exePath) {
+    const auto rules = m_activeRules;
+    if (FwpmTransactionBegin0(m_sessionHandle, 0) != ERROR_SUCCESS) {
+        return false;
+    }
+    if (!allowTrafficForAppOnAll(QDir::toNativeSeparators(exePath), MAX_WEIGHT, "Allow ZloVPN exclusions")) {
+        FwpmTransactionAbort0(m_sessionHandle);
+        m_activeRules = rules;
+        return false;
+    }
+    if (FwpmTransactionCommit0(m_sessionHandle) != ERROR_SUCCESS) {
+        m_activeRules = rules;
+        return false;
+    }
+    return true;
 }
 
 bool WindowsFirewall::enablePeerTraffic(const InterfaceConfig &config) {

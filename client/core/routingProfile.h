@@ -52,9 +52,9 @@ struct RoutingProfile {
 
 namespace XrayRouting {
 
-    // Provider Xray "direct" exclusions are supported only where Xray sockets bypass the TUN automatically
-    // (VpnService.protect on Android, NEPacketTunnelProvider on iOS). Desktop XrayProtocol routes 0.0.0.0/1 +
-    // 128.0.0.0/1 into TUN without binding freedom sockets to the physical interface and conflicts with Kill Switch.
+    // Provider Xray "direct" exclusions work only where Xray's own sockets go around the TUN: VpnService.protect on
+    // Android, NEPacketTunnelProvider on iOS, bindDirectOutbound() and an exception in the Kill Switch on macOS and
+    // Windows. Nothing of that is done on Linux.
     bool isPlatformSupported();
 
     // Returns a copy of xrayConfig with provider direct routing stripped (routing, direct/freedom outbound,
@@ -63,6 +63,14 @@ namespace XrayRouting {
 
     // Returns a copy of xrayConfig with the provider routing profile applied (never mutates the caller's saved config).
     QJsonObject applyProviderRouting(QJsonObject xrayConfig, const RoutingProfile &profile);
+
+    // Is there a "direct" freedom outbound: its traffic leaves the tunnel
+    bool hasDirectOutbound(const QJsonObject &xrayConfig);
+
+    // Desktop: ties the "direct" outbound to the physical network, or its connections would return to the TUN and loop.
+    // Both are needed: Xray 24.11.5 applies sockopt.interface only to TCP, and on macOS silently skips it when the
+    // interface is gone. The source address covers UDP (QUIC), and a stale one gives an error instead of a loop.
+    QJsonObject bindDirectOutbound(QJsonObject xrayConfig, const QString &interfaceName, const QString &localAddress);
 
     // Human-readable formatting for displaying provider rules in the UI and matching search queries.
     struct FormattedRule {

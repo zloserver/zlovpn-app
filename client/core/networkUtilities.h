@@ -7,6 +7,21 @@
 #include <QHostAddress>
 
 
+// The IPv4 default route of the machine, i.e. the physical network under the tunnel
+struct DefaultRoute
+{
+    QString gateway;
+    QString interfaceName; // as the OS and Xray call it: "en0", on Windows the connection name ("Ethernet")
+    QString localAddress;
+
+    bool isValid() const { return !gateway.isEmpty() && !interfaceName.isEmpty() && !localAddress.isEmpty(); }
+    bool operator==(const DefaultRoute &other) const
+    {
+        return gateway == other.gateway && interfaceName == other.interfaceName && localAddress == other.localAddress;
+    }
+    bool operator!=(const DefaultRoute &other) const { return !(*this == other); }
+};
+
 class NetworkUtilities : public QObject
 {
     Q_OBJECT
@@ -18,6 +33,11 @@ public:
     static QString getGatewayAndIface();
     // Returns the Interface Index that could Route to dst
     static int AdapterIndexTo(const QHostAddress& dst);
+    // Invalid when there is no network. The routes of our tunnels (0.0.0.0/1 and 128.0.0.0/1) don't count, so it also
+    // works while connected. macOS and Windows only.
+    static DefaultRoute getDefaultRoute();
+    // Is there a route to this very address via the gateway. macOS and Windows only.
+    static bool hasHostRoute(const QString &address, const QString &gateway);
 
     static QRegularExpression ipAddressRegExp();
     static QRegularExpression ipAddressPortRegExp();

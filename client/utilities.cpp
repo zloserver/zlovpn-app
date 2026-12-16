@@ -218,6 +218,15 @@ QString Utils::tun2socksPath()
 #endif
 }
 
+QString Utils::xrayPath()
+{
+#ifdef Q_OS_WIN
+    return Utils::executable("xray/xray", true);
+#else
+    return Utils::executable("xray", true);
+#endif
+}
+
 #ifdef Q_OS_WIN
 // Inspired from http://stackoverflow.com/a/15281070/1529139
 // and http://stackoverflow.com/q/40059902/1529139

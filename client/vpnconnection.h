@@ -61,6 +61,7 @@ signals:
     void connectionStateChanged(Vpn::ConnectionState state, bool getLastError = true);
     void vpnProtocolError(amnezia::ErrorCode error);
     void splitTunnelingFailed();
+    void providerRoutingUnavailable();
 
     void serviceIsNotReady();
 
@@ -96,6 +97,7 @@ private:
     void appendSplitTunnelingConfig();
     void appendKillSwitchConfig();
     void setLocalDomainsResolver(bool connected);
+    void removeExcludedRoutes(const QString &gateway);
 };
 
 #endif // VPNCONNECTION_H

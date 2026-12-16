@@ -185,6 +185,11 @@ bool DnsUtilsMacos::restoreResolvers() {
 }
 
 void DnsUtilsMacos::backupService(const QString& uuid) {
+  // set again while connected (the network changed): now it's our own DNS there
+  if (m_prevServices.contains(uuid)) {
+    return;
+  }
+
   DnsBackup backup;
   CFStringRef path = CFStringCreateWithFormat(
       kCFAllocatorSystemDefault, nullptr,

@@ -88,6 +88,8 @@ public:
     void onConnectionStarting(const std::optional<RoutingProfileRef> &serverProfileRef,
                               const std::optional<RoutingProfile> &appliedProfile, bool inlineFallback);
     void onConnectionStateChanged(Vpn::ConnectionState state);
+    // The rules were dropped from the connection being set up
+    void onProviderRoutingUnavailable();
 
 public slots:
     void setEnabled(bool enabled);

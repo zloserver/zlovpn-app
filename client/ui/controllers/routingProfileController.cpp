@@ -122,7 +122,7 @@ QString RoutingProfileController::localizeRuleCount(int count) {
 
 QString RoutingProfileController::summaryText() const {
     if (!isSupportedOnPlatform()) {
-        return tr("Available on Android and iOS");
+        return tr("Not available on this platform");
     }
     if (isBlockedByUserSplitTunneling()) {
         return tr("Inactive in \"only selected sites\" mode");
@@ -137,7 +137,7 @@ QString RoutingProfileController::summaryText() const {
 
 QString RoutingProfileController::statusText() const {
     if (!isSupportedOnPlatform()) {
-        return tr("ZloVPN exclusions are currently available on Android and iOS only.");
+        return tr("ZloVPN exclusions are not available on this platform yet.");
     }
     if (isBlockedByUserSplitTunneling()) {
         return tr("ZloVPN exclusions are inactive while \"only selected sites through VPN\" mode is enabled.");
@@ -394,6 +394,13 @@ void RoutingProfileController::onConnectionStarting(const std::optional<RoutingP
     }
 
     syncCurrentProfile(false);
+}
+
+void RoutingProfileController::onProviderRoutingUnavailable() {
+    m_appliedActive = false;
+    m_appliedProfileId.clear();
+    m_appliedRulesCount = 0;
+    emit stateChanged();
 }
 
 void RoutingProfileController::onConnectionStateChanged(Vpn::ConnectionState state) {

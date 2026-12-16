@@ -32,6 +32,9 @@ class IpcInterface
     SLOT( bool disableKillSwitch() );
     SLOT( bool enablePeerTraffic( const QJsonObject &configStr) );
     SLOT( bool enableKillSwitch( const QJsonObject &excludeAddr, int vpnAdapterIndex) );
+    // Call before starting Xray whose "direct" outbound has to pass the kill switch, then set "xrayDirect" in the
+    // config of enableKillSwitch. False: the kill switch can't tell this Xray from other apps
+    SLOT( bool prepareXrayDirect() );
     SLOT( bool updateResolvers(const QString& ifname, const QList<QHostAddress>& resolvers) );
     // "Exclude local networks": local domains are resolved by the DNS of the main interface; false removes the rule
     SLOT( bool setLocalDomainsResolver(bool enabled) );
