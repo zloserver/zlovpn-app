@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 
 enum XrayErrors: Error {
@@ -19,6 +20,98 @@ extension Constants {
             fatalError("Unable to retrieve caches directory.")
         }
     }()
+}
+
+/// Notices that the phone has moved to another network (Wi-Fi to cellular, another Wi-Fi) or has got the network back.
+/// Xray's connections to the server belong to the old network: nothing closes them, so the traffic would wait in them
+/// until they time out.
+final class XrayNetworkMonitor {
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(label: "com.zloserver.vpn.xray-network")
+    private let restart: () -> Bool
+    // the network Xray works in, nil before the first update, empty when there is no network
+    private var current: String?
+    private var pending: DispatchWorkItem?
+    private var isStopped = false
+
+    /// `restart` is called on a queue of the monitor, again in a while if it returns false
+    init(restart: @escaping () -> Bool) {
+        self.restart = restart
+    }
+
+    func start() {
+        monitor.pathUpdateHandler = { [weak self] path in self?.update(path) }
+        monitor.start(queue: queue)
+    }
+
+    /// Waits for a restart in progress. After that there are no more of them
+    func stop() {
+        monitor.cancel()
+        queue.sync {
+            isStopped = true
+            pending?.cancel()
+            pending = nil
+        }
+    }
+
+    private func update(_ path: Network.NWPath) {
+        guard !isStopped else { return }
+        pending?.cancel()
+        pending = nil
+
+        // the first interface is the one in use; the tunnel itself is of the type "other"
+        guard path.status == .satisfied,
+              let interface = path.availableInterfaces.first(where: { $0.type != .other && $0.type != .loopback }) else {
+            xrayLog(.info, message: "The network is lost")
+            current = ""
+            return
+        }
+        let network = "\(interface.name) \(Self.ipv4Address(of: interface.name) ?? "-")"
+        guard let current else {
+            self.current = network
+            return
+        }
+        if network != current {
+            // a new network settles in several steps
+            schedule(network, delay: 1)
+        }
+    }
+
+    private func schedule(_ network: String, delay: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.pending = nil
+            xrayLog(.info, message: "The network has changed, restarting Xray")
+            if self.restart() {
+                self.current = network
+            } else {
+                // Xray is stopped now, so going back to the previous network also counts as a change
+                self.current = ""
+                self.schedule(network, delay: 3)
+            }
+        }
+        pending = work
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private static func ipv4Address(of interface: String) -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return nil }
+        defer { freeifaddrs(list) }
+
+        var item = list
+        while let entry = item?.pointee {
+            item = entry.ifa_next
+            guard let address = entry.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: entry.ifa_name) == interface else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                           nil, 0, NI_NUMERICHOST) == 0 {
+                return String(cString: host)
+            }
+        }
+        return nil
+    }
 }
 
 extension PacketTunnelProvider {
@@ -126,6 +219,8 @@ extension PacketTunnelProvider {
                         return
                     }
 
+                    self?.startXrayNetworkMonitor()
+
                     // Launch hevSocks
                     self?.setupAndRunTun2socks(configData: updatedData,
                                                address: address,
@@ -158,7 +253,45 @@ extension PacketTunnelProvider {
         return NEIPv4Route(destinationAddress: address, subnetMask: subnetMask)
     }
 
+    private func startXrayNetworkMonitor() {
+        xrayNetworkMonitor?.stop()
+        let monitor = XrayNetworkMonitor { [weak self] in self?.restartXray() ?? true }
+        xrayNetworkMonitor = monitor
+        monitor.start()
+    }
+
+    // With the same configuration. The tunnel and tun2socks stay, the latter connects to Xray anew by itself
+    private func restartXray() -> Bool {
+        // iOS may clear the caches while the tunnel works
+        guard let configData = xrayConfigData,
+              FileManager.default.createFile(atPath: xrayConfigPath, contents: configData) else {
+            xrayLog(.error, message: "Can't save xray configuration")
+            return false
+        }
+
+        reasserting = true
+        defer { reasserting = false }
+
+        free(LibXrayStopXray())
+        // 0: the memory limit is set by the first start, and with a limit libXray starts one more endless loop of
+        // debug.FreeOSMemory each time
+        guard let result = LibXrayRunXray(nil, xrayConfigPath, 0) else { return false }
+        defer { free(result) }
+        guard result.pointee == 0 else {
+            xrayLog(.error, message: "Xray failed to restart")
+            return false
+        }
+        xrayLog(.info, message: "Xray restarted")
+        return true
+    }
+
+    private var xrayConfigPath: String {
+        Constants.cachesDirectory.appendingPathComponent("config.json", isDirectory: false).path
+    }
+
     func stopXray(completionHandler: () -> Void) {
+        xrayNetworkMonitor?.stop()
+        xrayNetworkMonitor = nil
         Socks5Tunnel.quit()
         free(LibXrayStopXray())
         completionHandler()
@@ -166,12 +299,13 @@ extension PacketTunnelProvider {
 
     private func setupAndStartXray(configData: Data,
                                    completionHandler: @escaping (Error?) -> Void) {
-        let path = Constants.cachesDirectory.appendingPathComponent("config.json", isDirectory: false).path
+        let path = xrayConfigPath
         guard FileManager.default.createFile(atPath: path, contents: configData) else {
             xrayLog(.error, message: "Can't save xray configuration")
             completionHandler(XrayErrors.cantSaveXrayConfig)
             return
         }
+        xrayConfigData = configData
 
         guard let result = LibXrayRunXray(nil, path, Int64.max) else {
             completionHandler(XrayErrors.cantStartXray)

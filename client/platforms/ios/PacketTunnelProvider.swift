@@ -47,6 +47,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     var startHandler: ((Error?) -> Void)?
     var stopHandler: (() -> Void)?
     var protoType: TunnelProtoType?
+    var xrayNetworkMonitor: XrayNetworkMonitor?
+    // what Xray was started with, to write it again on a restart
+    var xrayConfigData: Data?
 
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
       guard let message = String(data: messageData, encoding: .utf8) else {
