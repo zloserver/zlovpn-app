@@ -6,6 +6,8 @@
 #include "containers/containers_defs.h"
 #include "core/networkUtilities.h"
 
+#include <QDir>
+#include <QTemporaryFile>
 #include <QTimer>
 
 class XrayProtocol : public VpnProtocol
@@ -52,7 +54,8 @@ private:
     QProcess m_xrayProcess;
     QSharedPointer<IpcProcessTun2SocksReplica> m_t2sProcess;
 #endif
-    QTemporaryFile m_xrayCfgFile;
+    // Xray 26 takes a config only with a known extension, whatever -format says
+    QTemporaryFile m_xrayCfgFile { QDir::temp().filePath(QStringLiteral("zlovpn-xray-XXXXXX.json")) };
 
     // the network the server route and the "direct" outbound are tied to
     DefaultRoute m_defaultRoute;

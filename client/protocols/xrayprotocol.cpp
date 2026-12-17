@@ -277,7 +277,9 @@ ErrorCode XrayProtocol::launchXray() {
     m_xrayProcess.setProgram(xrayPath);
     m_xrayProcess.setArguments(args);
     m_xrayProcess.start();
-    m_xrayProcess.waitForStarted();
+    if (!m_xrayProcess.waitForStarted()) {
+        qWarning() << "Failed to start Xray:" << xrayPath << m_xrayProcess.error() << m_xrayProcess.errorString();
+    }
 
     return m_xrayProcess.state() == QProcess::ProcessState::Running ? ErrorCode::NoError : ErrorCode::XrayExecutableMissing;
 }
