@@ -191,7 +191,7 @@ open class Wireguard : Protocol() {
         state.value = DISCONNECTED
     }
 
-    override fun reconnectVpn(vpnBuilder: Builder) {
+    override suspend fun reconnectVpn(vpnBuilder: Builder) {
         state.value = CONNECTED
     }
 }

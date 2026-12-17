@@ -492,7 +492,7 @@ open class AmneziaVpnService : VpnService() {
 
     @MainThread
     private fun connectToVpn(vpnConfig: String) {
-        if (isConnected || protocolState.value == CONNECTING) return
+        if (isConnected || protocolState.value == CONNECTING || protocolState.value == RECONNECTING) return
 
         Log.d(TAG, "Start VPN connection")
 
