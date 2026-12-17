@@ -11,6 +11,7 @@ import com.zloserver.vpn.protocol.BadConfigException
 import com.zloserver.vpn.protocol.Protocol
 import com.zloserver.vpn.protocol.ProtocolState.CONNECTED
 import com.zloserver.vpn.protocol.ProtocolState.DISCONNECTED
+import com.zloserver.vpn.protocol.ProtocolState.RECONNECTING
 import com.zloserver.vpn.protocol.Statistics
 import com.zloserver.vpn.protocol.VpnStartException
 import org.amnezia.vpn.protocol.xray.libXray.DialerController
@@ -21,14 +22,17 @@ import com.zloserver.vpn.util.Log
 import com.zloserver.vpn.util.net.InetNetwork
 import com.zloserver.vpn.util.net.ip
 import com.zloserver.vpn.util.net.parseInetAddress
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 private const val TAG = "Xray"
 private const val LIBXRAY_TAG = "libXray"
+private const val RESTART_RETRY_DELAY = 3000L
 
 class Xray : Protocol() {
 
     private var isRunning: Boolean = false
+    private var runningConfig: String = ""
     override val statistics: Statistics = Statistics.EMPTY_STATISTICS
 
     override fun internalInit() {
@@ -122,22 +126,32 @@ class Xray : Protocol() {
 
             Log.d(TAG, "Run XRay")
             Log.i(TAG, "xray ${LibXray.xrayVersion()}")
-            val assetsPath = context.getDir("assets", Context.MODE_PRIVATE).absolutePath
-            LibXray.initXray(assetsPath)
-            val geoDir = File(assetsPath, "geo").absolutePath
-            val configPath = File(context.cacheDir, "config.json")
-            Log.d(TAG, "xray.location.asset: $geoDir")
-            Log.d(TAG, "config: $configPath")
+            LibXray.initXray(assetsDir.absolutePath)
             try {
-                configPath.writeText(configJson)
-            } catch (e: IOException) {
+                runXray(configJson, config.maxMemory)
+            } catch (e: VpnStartException) {
                 LibXray.stopTun2Socks()
-                throw VpnStartException("Failed to write xray config: ${e.message}")
+                throw e
             }
-            LibXray.runXray(geoDir, configPath.absolutePath, config.maxMemory).isNotNullOrBlank { err ->
-                LibXray.stopTun2Socks()
-                throw VpnStartException("Failed to start xray: $err")
-            }
+            runningConfig = configJson
+        }
+    }
+
+    private val assetsDir: File
+        get() = context.getDir("assets", Context.MODE_PRIVATE)
+
+    private fun runXray(configJson: String, maxMemory: Long) {
+        val geoDir = File(assetsDir, "geo").absolutePath
+        val configPath = File(context.cacheDir, "config.json")
+        Log.d(TAG, "xray.location.asset: $geoDir")
+        Log.d(TAG, "config: $configPath")
+        try {
+            configPath.writeText(configJson)
+        } catch (e: IOException) {
+            throw VpnStartException("Failed to write xray config: ${e.message}")
+        }
+        LibXray.runXray(geoDir, configPath.absolutePath, maxMemory).isNotNullOrBlank { err ->
+            throw VpnStartException("Failed to start xray: $err")
         }
     }
 
@@ -153,8 +167,30 @@ class Xray : Protocol() {
         state.value = DISCONNECTED
     }
 
-    override fun reconnectVpn(vpnBuilder: Builder) {
-        state.value = CONNECTED
+    /**
+     * Called when the phone has moved to another network. Xray's connections to the server belong to the previous one.
+     * Android closes them only if that network is gone, but mobile data usually stays up next to Wi-Fi: the traffic
+     * would wait in these connections until they time out. tun2socks connects to the new Xray by itself.
+     */
+    override suspend fun reconnectVpn(vpnBuilder: Builder) {
+        while (!restartXray()) delay(RESTART_RETRY_DELAY)
+        // a disconnection may have started in the meantime, it waits for this method and then stops Xray
+        state.compareAndSet(RECONNECTING, CONNECTED)
+    }
+
+    private fun restartXray(): Boolean {
+        Log.i(TAG, "Restart XRay")
+        LibXray.stopXray().isNotNullOrBlank { err ->
+            Log.e(TAG, "Failed to stop XRay: $err")
+        }
+        return try {
+            // the memory limit is already set, and libXray starts one more endless cleanup loop each time it gets it
+            runXray(runningConfig, maxMemory = 0)
+            true
+        } catch (e: VpnStartException) {
+            Log.e(TAG, "Failed to restart XRay: ${e.message}")
+            false
+        }
     }
 
     private fun runTun2Socks(config: XrayConfig, fd: Int) {
