@@ -16,6 +16,7 @@
 
 #ifdef AMNEZIA_DESKTOP
 #include <protocols/wireguardprotocol.h>
+#include <protocols/xrayprotocol.h>
 #include "core/ipcclient.h"
 #include "ipc.h"
 #endif
@@ -79,10 +80,11 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state) {
 
                 IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(), QStringList() << dns1 << dns2, false);
 
-                // the effective split tunneling of this connection: the user's sites plus "Exclude local networks"
+                // what goes around the TUN in this connection: the user's sites, unless Xray sorts them out itself,
+                // and local networks
                 const auto splitTunnelType =
                         static_cast<Settings::RouteMode>(m_vpnConfiguration.value(config_key::splitTunnelType).toInt());
-                const bool userSitesExcluded = m_settings->isSitesSplitTunnelingEnabled()
+                const bool userSitesExcluded = !m_sitesInXray && m_settings->isSitesSplitTunnelingEnabled()
                         && m_settings->routeMode() == Settings::VpnAllExceptSites;
 
                 if (splitTunnelType != Settings::VpnAllSites) {
@@ -94,17 +96,22 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state) {
                             addSitesRoutes(m_vpnProtocol->vpnGateway(), Settings::VpnOnlyForwardSites);
                         });
                     } else if (splitTunnelType == Settings::VpnAllExceptSites) {
+                        // The service detects the gateway by the best route to the address, and after the two TUN routes
+                        // below (they stay when Xray is moved to another network) that is the TUN. So name the physical
+                        // gateway, and add the routes around the TUN first
+                        const DefaultRoute physical = NetworkUtilities::getDefaultRoute();
+                        const QString gateway = physical.isValid() ? physical.gateway : m_vpnProtocol->routeGateway();
+                        IpcClient::Interface()->routeAddList(gateway, QStringList() << remoteAddress(), !physical.isValid());
+                        if (m_localNetworksRouted)
+                            IpcClient::Interface()->routeAddList(gateway, SplitTunnelPolicy::localUnicastNetworks(),
+                                                                 !physical.isValid());
+
                         IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(), QStringList() << "0.0.0.0/1", false);
                         IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(), QStringList()
                                                                                                   << "128.0.0.0/1", false);
 
-                        IpcClient::Interface()->routeAddList(m_vpnProtocol->routeGateway(),
-                                                             QStringList() << remoteAddress(), true);
                         if (userSitesExcluded)
                             addSitesRoutes(m_vpnProtocol->routeGateway(), Settings::VpnAllExceptSites);
-                        if (m_settings->isExcludeLocalNetworks())
-                            IpcClient::Interface()->routeAddList(m_vpnProtocol->routeGateway(),
-                                                                 SplitTunnelPolicy::localUnicastNetworks(), true);
                     }
                 }
                 setLocalDomainsResolver(true);
@@ -186,6 +193,9 @@ QSharedPointer<VpnProtocol> VpnConnection::vpnProtocol() const { return m_vpnPro
 
 void VpnConnection::addRoutes(const QStringList &ips) {
 #ifdef AMNEZIA_DESKTOP
+    if (m_sitesInXray)
+        return; // the rules are set when connecting
+
     if (connectionState() == Vpn::ConnectionState::Connected && IpcClient::Interface()) {
         if (m_settings->routeMode() == Settings::VpnOnlyForwardSites) {
             IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(), ips, false);
@@ -198,6 +208,9 @@ void VpnConnection::addRoutes(const QStringList &ips) {
 
 void VpnConnection::deleteRoutes(const QStringList &ips) {
 #ifdef AMNEZIA_DESKTOP
+    if (m_sitesInXray)
+        return; // the rules are set when connecting
+
     if (connectionState() == Vpn::ConnectionState::Connected && IpcClient::Interface()) {
         if (m_settings->routeMode() == Settings::VpnOnlyForwardSites) {
             IpcClient::Interface()->routeDeleteList(vpnProtocol()->vpnGateway(), ips);
@@ -269,27 +282,17 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
 
 #ifdef AMNEZIA_DESKTOP
     if (m_vpnProtocol) {
-        disconnect(m_vpnProtocol.data(), &VpnProtocol::protocolError, this, &VpnConnection::vpnProtocolError);
+        // all of its signals: Disconnected of the old connection would be taken for the new one's
+        disconnect(m_vpnProtocol.data(), nullptr, this, nullptr);
         m_vpnProtocol->stop();
+        setLocalDomainsResolver(false);
         m_vpnProtocol.reset();
     }
     appendKillSwitchConfig();
 #endif
 
+    appendXrayRouting();
     appendSplitTunnelingConfig();
-
-    // Defense in depth: never leave provider Xray "direct" rules where Xray can't go around the TUN (Linux)
-    // or in "only selected sites through VPN" mode (splitTunnelType == 1). On macOS and Windows XrayProtocol also
-    // drops them when the physical interface is unknown or the Kill Switch can't let them through.
-    if (!XrayRouting::isPlatformSupported() ||
-        m_vpnConfiguration.value(config_key::splitTunnelType).toInt() == Settings::RouteMode::VpnOnlyForwardSites) {
-        for (const Proto proto : {Proto::Xray, Proto::SSXray}) {
-            const QString key = ProtocolProps::key_proto_config_data(proto);
-            if (m_vpnConfiguration.contains(key)) {
-                m_vpnConfiguration.insert(key, XrayRouting::stripProviderRouting(m_vpnConfiguration.value(key).toObject()));
-            }
-        }
-    }
 
 #ifdef ZLOVPN_DEV_BUILD
     // Local testing of the connection flow without a tunnel: ZLOVPN_DEV_FAKE_VPN=ok|fail reports the result at once
@@ -298,6 +301,9 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
         qInfo().noquote() << "ZLOVPN_DEV_FAKE_VPN:" << fakeVpn << "for" << credentials.hostName << "split tunneling"
                           << m_vpnConfiguration.value(config_key::splitTunnelType).toInt()
                           << QJsonDocument(m_vpnConfiguration.value(config_key::splitTunnelSites).toArray()).toJson(QJsonDocument::Compact);
+        qInfo().noquote() << "ZLOVPN_DEV_FAKE_VPN: Xray routing"
+                          << QJsonDocument(m_vpnConfiguration.value(ProtocolProps::key_proto_config_data(Proto::Xray))
+                                                   .toObject().value("routing").toObject()).toJson(QJsonDocument::Compact);
         // with the dev service running (sudo) the local domains rule is really set: a check without a tunnel
         setLocalDomainsResolver(fakeVpn == "ok");
         emit connectionStateChanged(fakeVpn == "ok" ? Vpn::ConnectionState::Connected : Vpn::ConnectionState::Error, false);
@@ -337,8 +343,6 @@ void VpnConnection::createProtocolConnections() {
     connect(m_vpnProtocol.data(), SIGNAL(connectionStateChanged(Vpn::ConnectionState)), this,
             SLOT(onConnectionStateChanged(Vpn::ConnectionState)));
     connect(m_vpnProtocol.data(), SIGNAL(bytesChanged(quint64, quint64)), this, SLOT(onBytesChanged(quint64, quint64)));
-    connect(m_vpnProtocol.data(), &VpnProtocol::providerRoutingUnavailable, this,
-            &VpnConnection::providerRoutingUnavailable);
     connect(m_vpnProtocol.data(), &VpnProtocol::routeGatewayChanged, this, &VpnConnection::removeExcludedRoutes);
 }
 
@@ -350,9 +354,10 @@ void VpnConnection::removeExcludedRoutes(const QString &gateway) {
         return;
 
     QStringList networks;
-    if (m_settings->isSitesSplitTunnelingEnabled() && m_settings->routeMode() == Settings::VpnAllExceptSites)
+    if (!m_sitesInXray && m_settings->isSitesSplitTunnelingEnabled()
+        && m_settings->routeMode() == Settings::VpnAllExceptSites)
         networks += m_settings->getVpnIps(Settings::VpnAllExceptSites);
-    if (m_settings->isExcludeLocalNetworks())
+    if (m_localNetworksRouted)
         networks += SplitTunnelPolicy::localUnicastNetworks();
     if (!networks.isEmpty())
         IpcClient::Interface()->routeDeleteList(gateway, networks);
@@ -363,6 +368,64 @@ void VpnConnection::removeExcludedRoutes(const QString &gateway) {
 
 void VpnConnection::appendKillSwitchConfig() {
     m_vpnConfiguration.insert(config_key::killSwitchOption, QVariant(m_settings->isKillSwitchEnabled()).toString());
+}
+
+// Whether Xray can send traffic around the TUN in this connection
+bool VpnConnection::canXraySendDirect() const {
+    if (!XrayRouting::isPlatformSupported())
+        return false;
+#ifdef AMNEZIA_DESKTOP
+    return XrayProtocol::canSendDirect(m_settings->isKillSwitchEnabled());
+#else
+    return true;
+#endif
+}
+
+// Split tunneling by sites and the provider exclusions as Xray rules. It sees the name of a site, so subdomains and
+// changing IPs are covered, while routes know only one IP per site. Decided before the rest of the config is built:
+// without Xray's help the same list becomes routes, see appendSplitTunnelingConfig
+void VpnConnection::appendXrayRouting() {
+    m_sitesInXray = false;
+
+    QString key;
+    for (const Proto proto : {Proto::Xray, Proto::SSXray}) {
+        if (m_vpnConfiguration.contains(ProtocolProps::key_proto_config_data(proto))) {
+            key = ProtocolProps::key_proto_config_data(proto);
+            break;
+        }
+    }
+    if (key.isEmpty())
+        return;
+
+    QJsonObject xrayConfig = m_vpnConfiguration.value(key).toObject();
+    const bool sitesEnabled = m_settings->isSitesSplitTunnelingEnabled() && m_settings->routeMode() != Settings::VpnAllSites;
+    const bool onlyListed = sitesEnabled && m_settings->routeMode() == Settings::VpnOnlyForwardSites;
+    if (onlyListed)
+        xrayConfig = XrayRouting::stripProviderRouting(xrayConfig);
+
+    const bool hasProviderRules = XrayRouting::hasDirectOutbound(xrayConfig);
+    const bool useForSites = sitesEnabled && XrayRouting::canApplyUserRouting(xrayConfig);
+    if (hasProviderRules || useForSites) {
+        if (!canXraySendDirect()) {
+            xrayConfig = XrayRouting::stripProviderRouting(xrayConfig);
+            if (hasProviderRules)
+                emit providerRoutingUnavailable();
+        } else if (useForSites) {
+            const auto sites = XrayRouting::parseUserSites(m_settings->vpnSites(m_settings->routeMode()).keys());
+            if (onlyListed) {
+                xrayConfig = XrayRouting::applyOnlyUserSites(xrayConfig, sites,
+                                                             { m_vpnConfiguration.value(config_key::dns1).toString(),
+                                                               m_vpnConfiguration.value(config_key::dns2).toString() });
+            } else {
+                xrayConfig = XrayRouting::applyUserExclusions(xrayConfig, sites);
+            }
+            m_sitesInXray = true;
+        }
+    }
+    if (sitesEnabled)
+        qInfo() << "Split tunneling by sites:" << (m_sitesInXray ? "Xray rules" : "routes");
+
+    m_vpnConfiguration.insert(key, xrayConfig);
 }
 
 void VpnConnection::appendSplitTunnelingConfig() {
@@ -420,7 +483,11 @@ void VpnConnection::appendSplitTunnelingConfig() {
 
     Settings::RouteMode routeMode = Settings::RouteMode::VpnAllSites;
     QJsonArray sitesJsonArray;
-    if (m_settings->isSitesSplitTunnelingEnabled()) {
+    // With Xray rules everything goes to the TUN. "Only listed" has always left local networks alone, keep it that way
+    bool excludeLocalNetworks = m_settings->isExcludeLocalNetworks();
+    if (m_sitesInXray) {
+        excludeLocalNetworks = excludeLocalNetworks || m_settings->routeMode() == Settings::VpnOnlyForwardSites;
+    } else if (m_settings->isSitesSplitTunnelingEnabled()) {
         routeMode = m_settings->routeMode();
 
         if (allowSiteBasedSplitTunneling) {
@@ -438,8 +505,12 @@ void VpnConnection::appendSplitTunnelingConfig() {
     }
 
     // "Exclude local networks": they bypass the VPN like "all except" sites; with "only listed sites" they already do
-    if (m_settings->isExcludeLocalNetworks() && allowSiteBasedSplitTunneling
-        && routeMode != Settings::VpnOnlyForwardSites) {
+    const bool localNetworksExcluded =
+            excludeLocalNetworks && allowSiteBasedSplitTunneling && routeMode != Settings::VpnOnlyForwardSites;
+    // On desktop the networks of this computer have routes of their own, more specific than the TUN's. Routes to the rest
+    // only on request: another VPN may own them
+    m_localNetworksRouted = localNetworksExcluded && m_settings->isExcludeLocalNetworks();
+    if (localNetworksExcluded) {
         routeMode = Settings::VpnAllExceptSites;
         for (const QString &network : SplitTunnelPolicy::localNetworks())
             sitesJsonArray.append(network);

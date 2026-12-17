@@ -20,6 +20,11 @@ public:
     ErrorCode startTun2Sock();
     void stop() override;
 
+    // Whether the "direct" outbound can get out: otherwise its traffic would loop in the TUN or be dropped by the kill
+    // switch. With the kill switch on also prepares the Xray executable for it, so call before every connection that
+    // has this outbound.
+    static bool canSendDirect(bool killSwitch);
+
 protected:
     void readXrayConfiguration(const QJsonObject &configuration);
 
@@ -31,8 +36,7 @@ private:
 
     bool isKillSwitchEnabled() const;
     QList<QHostAddress> tunnelDns() const;
-    bool prepareXrayDirect();
-    void checkDirectOutbound();
+    static bool prepareXrayDirect();
 
     ErrorCode launchXray();
     void onXrayFinished(int exitCode, QProcess::ExitStatus exitStatus);

@@ -1,6 +1,9 @@
 #include "routingProfile.h"
 
+#include "networkUtilities.h"
+
 #include <QCoreApplication>
+#include <QDebug>
 #include <QRegularExpression>
 #include <QUrl>
 
@@ -28,6 +31,49 @@ namespace {
     bool isDirectOutbound(const QJsonObject &outbound) {
         return outbound.value(QStringLiteral("tag")).toString() == QStringLiteral("direct") &&
                outbound.value(QStringLiteral("protocol")).toString() == QStringLiteral("freedom");
+    }
+
+    // "proxy" and "direct" outbounds, and the site's name for the rules (tun2socks knows only its IP)
+    void prepareForRules(QJsonObject &xrayConfig) {
+        QJsonArray outbounds = xrayConfig.value(QStringLiteral("outbounds")).toArray();
+        QJsonObject proxyOutbound = outbounds.at(0).toObject();
+        proxyOutbound.insert(QStringLiteral("tag"), QStringLiteral("proxy"));
+        outbounds.replace(0, proxyOutbound);
+        outbounds.append(QJsonObject{
+            {QStringLiteral("tag"), QStringLiteral("direct")},
+            {QStringLiteral("protocol"), QStringLiteral("freedom")},
+        });
+        xrayConfig.insert(QStringLiteral("outbounds"), outbounds);
+
+        QJsonArray inbounds = xrayConfig.value(QStringLiteral("inbounds")).toArray();
+        if (!inbounds.isEmpty()) {
+            QJsonObject firstInbound = inbounds.at(0).toObject();
+            firstInbound.insert(QStringLiteral("sniffing"), QJsonObject{
+                {QStringLiteral("enabled"), true},
+                {QStringLiteral("destOverride"), QJsonArray{QStringLiteral("http"), QStringLiteral("tls"), QStringLiteral("quic")}},
+                {QStringLiteral("routeOnly"), true},
+            });
+            inbounds.replace(0, firstInbound);
+            xrayConfig.insert(QStringLiteral("inbounds"), inbounds);
+        }
+    }
+
+    // Domains and IPs in one rule would both have to match, hence two rules
+    void appendRules(QJsonArray &rules, const QStringList &domains, const QStringList &ips, const QString &outboundTag) {
+        if (!domains.isEmpty()) {
+            rules.append(QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("field")},
+                {QStringLiteral("domain"), QJsonArray::fromStringList(domains)},
+                {QStringLiteral("outboundTag"), outboundTag},
+            });
+        }
+        if (!ips.isEmpty()) {
+            rules.append(QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("field")},
+                {QStringLiteral("ip"), QJsonArray::fromStringList(ips)},
+                {QStringLiteral("outboundTag"), outboundTag},
+            });
+        }
     }
 
     bool isProviderDirectRouting(const QJsonObject &routing) {
@@ -143,52 +189,120 @@ QJsonObject applyProviderRouting(QJsonObject xrayConfig, const RoutingProfile &p
     if (xrayConfig.isEmpty() || !profile.isValid())
         return xrayConfig;
 
-    QJsonArray outbounds = xrayConfig.value(QStringLiteral("outbounds")).toArray();
-    if (outbounds.isEmpty())
+    if (xrayConfig.value(QStringLiteral("outbounds")).toArray().isEmpty())
         return xrayConfig;
 
-    QJsonObject proxyOutbound = outbounds.at(0).toObject();
-    proxyOutbound.insert(QStringLiteral("tag"), QStringLiteral("proxy"));
-    outbounds.replace(0, proxyOutbound);
-    outbounds.append(QJsonObject{
-        {QStringLiteral("tag"), QStringLiteral("direct")},
-        {QStringLiteral("protocol"), QStringLiteral("freedom")},
-    });
-    xrayConfig.insert(QStringLiteral("outbounds"), outbounds);
-
-    QJsonArray inbounds = xrayConfig.value(QStringLiteral("inbounds")).toArray();
-    if (!inbounds.isEmpty()) {
-        QJsonObject firstInbound = inbounds.at(0).toObject();
-        firstInbound.insert(QStringLiteral("sniffing"), QJsonObject{
-            {QStringLiteral("enabled"), true},
-            {QStringLiteral("destOverride"), QJsonArray{QStringLiteral("http"), QStringLiteral("tls"), QStringLiteral("quic")}},
-            {QStringLiteral("routeOnly"), true},
-        });
-        inbounds.replace(0, firstInbound);
-        xrayConfig.insert(QStringLiteral("inbounds"), inbounds);
-    }
+    prepareForRules(xrayConfig);
 
     QJsonArray rules;
-    if (!profile.domains.isEmpty()) {
-        rules.append(QJsonObject{
-            {QStringLiteral("type"), QStringLiteral("field")},
-            {QStringLiteral("domain"), QJsonArray::fromStringList(profile.domains)},
-            {QStringLiteral("outboundTag"), QStringLiteral("direct")},
-        });
-    }
-    if (!profile.ips.isEmpty()) {
-        rules.append(QJsonObject{
-            {QStringLiteral("type"), QStringLiteral("field")},
-            {QStringLiteral("ip"), QJsonArray::fromStringList(profile.ips)},
-            {QStringLiteral("outboundTag"), QStringLiteral("direct")},
-        });
-    }
-
+    appendRules(rules, profile.domains, profile.ips, QStringLiteral("direct"));
     xrayConfig.insert(QStringLiteral("routing"), QJsonObject{
         {QStringLiteral("domainStrategy"), profile.domainStrategy.isEmpty() ? QStringLiteral("AsIs") : profile.domainStrategy},
         {QStringLiteral("rules"), rules},
     });
 
+    return xrayConfig;
+}
+
+UserSites parseUserSites(const QStringList &entries) {
+    UserSites sites;
+    for (const QString &entry : entries) {
+        QString site = entry.trimmed();
+        if (NetworkUtilities::checkIpSubnetFormat(site)) {
+            sites.ips.append(site);
+            continue;
+        }
+
+        static const QRegularExpression badNetworkRegex(QStringLiteral(R"(^[0-9.]+/[0-9]+$)"));
+        if (badNetworkRegex.match(site).hasMatch()) {
+            qWarning() << "Split tunneling: skipped a network with a wrong address or prefix";
+            continue;
+        }
+
+        // the list may be imported from a file, where anything can be
+        if (const qsizetype scheme = site.indexOf(QStringLiteral("://")); scheme >= 0)
+            site = site.mid(scheme + 3);
+        site = site.section(QLatin1Char('/'), 0, 0).section(QLatin1Char(':'), 0, 0);
+        if (NetworkUtilities::checkIpSubnetFormat(site)) {
+            sites.ips.append(site);
+            continue;
+        }
+
+        // "*.site.com", ".ru"; "www.site.com" stands for the site, as it did when the list was turned into IPs
+        while (site.startsWith(QLatin1Char('*')) || site.startsWith(QLatin1Char('.')))
+            site.remove(0, 1);
+        if (site.startsWith(QStringLiteral("www."), Qt::CaseInsensitive) && site.count(QLatin1Char('.')) > 1)
+            site.remove(0, 4);
+        while (site.endsWith(QLatin1Char('.')))
+            site.chop(1);
+
+        static const QRegularExpression domainRegex(
+                QStringLiteral(R"(^(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$)"));
+        const QString domain = QString::fromLatin1(QUrl::toAce(site)).toLower();
+        if (domain.size() <= 253 && domainRegex.match(domain).hasMatch()) {
+            sites.domains.append(QStringLiteral("domain:") + domain);
+        } else {
+            qWarning() << "Split tunneling: skipped an entry that is neither a domain nor an IPv4 network";
+        }
+    }
+    sites.domains.removeDuplicates();
+    sites.ips.removeDuplicates();
+    return sites;
+}
+
+bool canApplyUserRouting(const QJsonObject &xrayConfig) {
+    if (!isPlatformSupported() || xrayConfig.value(QStringLiteral("outbounds")).toArray().isEmpty() ||
+        xrayConfig.value(QStringLiteral("inbounds")).toArray().isEmpty())
+        return false;
+    // an imported config may route by its own rules, there is no telling where its traffic has to go
+    const QJsonValue routing = xrayConfig.value(QStringLiteral("routing"));
+    return routing.isUndefined() ? !hasDirectOutbound(xrayConfig)
+                                 : hasDirectOutbound(xrayConfig) && isProviderDirectRouting(routing.toObject());
+}
+
+QJsonObject applyUserExclusions(QJsonObject xrayConfig, const UserSites &sites) {
+    if (!canApplyUserRouting(xrayConfig) || sites.isEmpty())
+        return xrayConfig;
+
+    if (!hasDirectOutbound(xrayConfig))
+        prepareForRules(xrayConfig);
+
+    QJsonObject routing = xrayConfig.value(QStringLiteral("routing")).toObject();
+    if (!routing.contains(QStringLiteral("domainStrategy")))
+        routing.insert(QStringLiteral("domainStrategy"), QStringLiteral("AsIs"));
+    QJsonArray rules;
+    appendRules(rules, sites.domains, sites.ips, QStringLiteral("direct"));
+    for (const QJsonValue &rule : routing.value(QStringLiteral("rules")).toArray())
+        rules.append(rule);
+    routing.insert(QStringLiteral("rules"), rules);
+    xrayConfig.insert(QStringLiteral("routing"), routing);
+    return xrayConfig;
+}
+
+QJsonObject applyOnlyUserSites(QJsonObject xrayConfig, const UserSites &sites, const QStringList &dnsServers) {
+    xrayConfig = stripProviderRouting(std::move(xrayConfig));
+    if (!canApplyUserRouting(xrayConfig))
+        return xrayConfig;
+
+    prepareForRules(xrayConfig);
+
+    QStringList dns;
+    for (const QString &server : dnsServers) {
+        if (NetworkUtilities::checkIpSubnetFormat(server))
+            dns.append(server);
+    }
+    QJsonArray rules;
+    appendRules(rules, {}, dns, QStringLiteral("proxy"));
+    appendRules(rules, sites.domains, sites.ips, QStringLiteral("proxy"));
+    rules.append(QJsonObject{
+        {QStringLiteral("type"), QStringLiteral("field")},
+        {QStringLiteral("network"), QStringLiteral("tcp,udp")},
+        {QStringLiteral("outboundTag"), QStringLiteral("direct")},
+    });
+    xrayConfig.insert(QStringLiteral("routing"), QJsonObject{
+        {QStringLiteral("domainStrategy"), QStringLiteral("AsIs")},
+        {QStringLiteral("rules"), rules},
+    });
     return xrayConfig;
 }
 

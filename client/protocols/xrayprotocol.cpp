@@ -191,7 +191,15 @@ ErrorCode XrayProtocol::start() {
         return lastError();
     }
 
-    checkDirectOutbound();
+    m_xrayDirect = XrayRouting::hasDirectOutbound(m_xrayConfig);
+    if (m_xrayDirect) {
+        if (!m_defaultRoute.isValid()) {
+            // canSendDirect() has just seen it, so the network went down in between. Unbound traffic would loop in the TUN
+            qWarning() << "The physical interface is gone";
+            return ErrorCode::InternalError;
+        }
+        qInfo() << "Direct traffic goes via" << m_defaultRoute.interfaceName << m_defaultRoute.localAddress;
+    }
 
     if (Utils::processIsRunning(Utils::executable(xrayPath, true))) {
         Utils::killProcessByName(Utils::executable(xrayPath, true));
@@ -223,34 +231,24 @@ bool XrayProtocol::isKillSwitchEnabled() const {
 }
 
 bool XrayProtocol::prepareXrayDirect() {
+    if (!IpcClient::Interface()) {
+        return false;
+    }
     QRemoteObjectPendingReply<bool> reply = IpcClient::Interface()->prepareXrayDirect();
     return reply.waitForFinished(5000) && reply.returnValue();
 }
 
-// Keeps the "direct" rules only if their traffic is sure to get out: otherwise it would loop in the TUN or be dropped
-// by the kill switch, and the addresses from the list would not open at all
-void XrayProtocol::checkDirectOutbound() {
-    if (!XrayRouting::hasDirectOutbound(m_xrayConfig)) {
-        return;
+bool XrayProtocol::canSendDirect(bool killSwitch) {
+    const DefaultRoute route = NetworkUtilities::getDefaultRoute();
+    if (!route.isValid()) {
+        qWarning() << "No physical interface for direct traffic";
+        return false;
     }
-
-    if (!m_defaultRoute.isValid()) {
-        qWarning() << "No physical interface for direct traffic, connecting without the exclusions";
-    } else if (isKillSwitchEnabled()) {
-        m_xrayDirect = prepareXrayDirect();
-        if (!m_xrayDirect) {
-            qWarning() << "The kill switch can't let direct traffic through, connecting without the exclusions";
-        }
-    } else {
-        m_xrayDirect = true;
+    if (killSwitch && !prepareXrayDirect()) {
+        qWarning() << "The kill switch can't let direct traffic through";
+        return false;
     }
-
-    if (m_xrayDirect) {
-        qInfo() << "Direct traffic goes via" << m_defaultRoute.interfaceName << m_defaultRoute.localAddress;
-    } else {
-        m_xrayConfig = XrayRouting::stripProviderRouting(m_xrayConfig);
-        emit providerRoutingUnavailable();
-    }
+    return true;
 }
 
 ErrorCode XrayProtocol::launchXray() {

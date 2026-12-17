@@ -61,6 +61,7 @@ signals:
     void connectionStateChanged(Vpn::ConnectionState state, bool getLastError = true);
     void vpnProtocolError(amnezia::ErrorCode error);
     void splitTunnelingFailed();
+    // "ZloVPN exclusions" can't work in this connection, it goes on without them
     void providerRoutingUnavailable();
 
     void serviceIsNotReady();
@@ -78,6 +79,10 @@ private:
     QJsonObject m_routeMode;
     QString m_remoteAddress;
 
+    // The user's sites are sorted out by Xray rules in this connection, not by routes
+    bool m_sitesInXray = false;
+    bool m_localNetworksRouted = false;
+
     // Only for iOS for now, check counters
     QTimer m_checkTimer;
 
@@ -94,6 +99,8 @@ private:
 
     void createProtocolConnections();
 
+    bool canXraySendDirect() const;
+    void appendXrayRouting();
     void appendSplitTunnelingConfig();
     void appendKillSwitchConfig();
     void setLocalDomainsResolver(bool connected);

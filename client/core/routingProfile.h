@@ -64,6 +64,27 @@ namespace XrayRouting {
     // Returns a copy of xrayConfig with the provider routing profile applied (never mutates the caller's saved config).
     QJsonObject applyProviderRouting(QJsonObject xrayConfig, const RoutingProfile &profile);
 
+    // The user's split tunneling list as Xray rules: a domain with its subdomains, an IPv4 address or network
+    struct UserSites {
+        QStringList domains;
+        QStringList ips;
+
+        bool isEmpty() const { return domains.isEmpty() && ips.isEmpty(); }
+    };
+
+    // Entries Xray can't match are skipped: one bad rule, and it doesn't start at all
+    UserSites parseUserSites(const QStringList &entries);
+
+    // Whether the list can be applied by Xray. False on Linux (see isPlatformSupported) and for imported configs with
+    // routing of their own: there the list is turned into routes to the IPs of the sites, like for other protocols.
+    bool canApplyUserRouting(const QJsonObject &xrayConfig);
+
+    // "All except": the sites go around the tunnel, together with the provider exclusions if they are there
+    QJsonObject applyUserExclusions(QJsonObject xrayConfig, const UserSites &sites);
+
+    // "Only listed": the sites and DNS go through the tunnel, the rest goes directly, without the provider exclusions
+    QJsonObject applyOnlyUserSites(QJsonObject xrayConfig, const UserSites &sites, const QStringList &dnsServers);
+
     // Is there a "direct" freedom outbound: its traffic leaves the tunnel
     bool hasDirectOutbound(const QJsonObject &xrayConfig);
 
