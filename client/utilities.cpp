@@ -97,8 +97,9 @@ QString Utils::executable(const QString &baseName, bool absPath)
     if (!absPath) {
         return fileName;
     }
-  
-#ifdef ZLOVPN_SERVICE
+
+#if defined(ZLOVPN_SERVICE) && !defined(Q_OS_WIN)
+    // The relocated macOS service starts with the original app directory as its working directory.
     return QDir::currentPath() + "/" + fileName;
 #else
     return QCoreApplication::applicationDirPath() + "/" + fileName;

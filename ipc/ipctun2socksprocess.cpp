@@ -12,8 +12,12 @@ IpcProcessTun2Socks::IpcProcessTun2Socks(QObject *parent) :
     m_t2sProcess(QSharedPointer<QProcess>(new QProcess()))
 {
     connect(m_t2sProcess.data(), &QProcess::stateChanged, this, &IpcProcessTun2Socks::stateChanged);
+    connect(m_t2sProcess.data(), &QProcess::readyReadStandardOutput, this, &IpcProcessTun2Socks::bingus);
+    connect(m_t2sProcess.data(), &QProcess::readyReadStandardError, this, [this]() {
+        qDebug().noquote() << "tun2socks stderr:" << m_t2sProcess->readAllStandardError();
+    });
+    connect(m_t2sProcess.data(), QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, &IpcProcessTun2Socks::bungus);
     qDebug() << "IpcProcessTun2Socks::IpcProcessTun2Socks()";
-
 }
 
 IpcProcessTun2Socks::~IpcProcessTun2Socks()
@@ -23,10 +27,9 @@ IpcProcessTun2Socks::~IpcProcessTun2Socks()
 
 void IpcProcessTun2Socks::start()
 {
-    qDebug() << "IpcProcessTun2Socks::start()";
-    QString process = amnezia::permittedProcessPath(static_cast<amnezia::PermittedProcess>(amnezia::PermittedProcess::Tun2Socks));
-    qDebug() << "Starting: " << process;
-    m_t2sProcess->setProgram(process);
+    const QString program = amnezia::permittedProcessPath(amnezia::PermittedProcess::Tun2Socks);
+    qInfo() << "Starting tun2socks:" << program;
+    m_t2sProcess->setProgram(program);
     const QString XrayConStr =
             QStringLiteral("socks5://127.0.0.1:%1").arg(QString::fromLatin1(amnezia::protocols::xray::defaultLocalProxyPort));
 
@@ -46,16 +49,14 @@ void IpcProcessTun2Socks::start()
 
     Utils::killProcessByName(m_t2sProcess->program());
 
-    connect(m_t2sProcess.data(), &QProcess::readyReadStandardOutput, this, &IpcProcessTun2Socks::bingus);
-    connect(m_t2sProcess.data(), &QProcess::readyReadStandardError, this, [this]() {
-        QString line = m_t2sProcess.data()->readAllStandardError();
-        qDebug() << line;
-    });
-
-    connect(m_t2sProcess.data(), QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, &IpcProcessTun2Socks::bungus);
-
     m_t2sProcess->start();
-    m_t2sProcess->waitForStarted();
+    if (!m_t2sProcess->waitForStarted()) {
+        // finished() won't come, and the client waits for an answer
+        qWarning() << "Failed to start tun2socks:" << program << m_t2sProcess->error() << m_t2sProcess->errorString();
+        emit setConnectionState(Vpn::ConnectionState::Disconnected);
+        return;
+    }
+    qInfo() << "tun2socks started, PID:" << m_t2sProcess->processId();
 }
 
 void IpcProcessTun2Socks::bingus() {
@@ -67,7 +68,7 @@ void IpcProcessTun2Socks::bingus() {
 }
 
 void IpcProcessTun2Socks::bungus(int exitCode, QProcess::ExitStatus exitStatus) {
-    qDebug().noquote() << "tun2socks finished, exitCode, exiStatus" << exitCode << exitStatus;
+    qInfo() << "tun2socks exited, code:" << exitCode << "status:" << exitStatus;
     emit setConnectionState(Vpn::ConnectionState::Disconnected);
     if (exitStatus != QProcess::NormalExit) {
         stop();
