@@ -188,112 +188,111 @@ PageType {
         }
     }
 
-    FlickableType {
-        id: fl
+    // Scrolls by itself, so only the rows on screen are made: an imported list may hold thousands of networks
+    ListView {
+        id: sites
+
         anchors.top: header.bottom
         anchors.topMargin: 16
-        contentHeight: col.implicitHeight + addSiteButton.implicitHeight + addSiteButton.anchors.bottomMargin + addSiteButton.anchors.topMargin
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.rightMargin: 1
 
         enabled: root.pageEnabled
+        clip: true
 
-        Column {
-            id: col
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
+        ScrollBar.vertical: ScrollBar {
+            policy: sites.height >= sites.contentHeight ? ScrollBar.AlwaysOff : ScrollBar.AlwaysOn
+        }
 
-            ListView {
-                id: sites
-                width: parent.width
-                height: sites.contentItem.height
+        // room for the field that adds a site, it lies over the end of the list
+        footer: Item {
+            width: sites.width
+            height: addSiteButton.implicitHeight + addSiteButton.anchors.bottomMargin + addSiteButton.anchors.topMargin
+        }
 
-                model: SortFilterProxyModel {
-                    id: proxySitesModel
-                    sourceModel: SitesModel
-                    filters: [
-                        AnyOf {
-                            RegExpFilter {
-                                roleName: "url"
-                                pattern: ".*" + searchField.textField.text + ".*"
-                                caseSensitivity: Qt.CaseInsensitive
-                            }
-                            RegExpFilter {
-                                roleName: "ip"
-                                pattern: ".*" + searchField.textField.text + ".*"
-                                caseSensitivity: Qt.CaseInsensitive
-                            }
-                        }
-                    ]
+        model: SortFilterProxyModel {
+            id: proxySitesModel
+            sourceModel: SitesModel
+            filters: [
+                AnyOf {
+                    RegExpFilter {
+                        roleName: "url"
+                        pattern: ".*" + searchField.textField.text + ".*"
+                        caseSensitivity: Qt.CaseInsensitive
+                    }
+                    RegExpFilter {
+                        roleName: "ip"
+                        pattern: ".*" + searchField.textField.text + ".*"
+                        caseSensitivity: Qt.CaseInsensitive
+                    }
                 }
+            ]
+        }
 
-                clip: true
-                interactive: false
+        activeFocusOnTab: true
+        focus: true
+        Keys.onTabPressed: {
+            if (currentIndex < this.count - 1) {
+                this.incrementCurrentIndex()
+            } else {
+                currentIndex = 0
+                searchField.textField.forceActiveFocus()
+            }
 
-                activeFocusOnTab: true
-                focus: true
-                Keys.onTabPressed: {
-                    if (currentIndex < this.count - 1) {
-                        this.incrementCurrentIndex()
-                    } else {
-                        currentIndex = 0
-                        searchField.textField.forceActiveFocus()
-                    }
+            positionViewAtIndex(currentIndex, ListView.Contain)
+        }
 
-                    fl.ensureVisible(currentItem)
-                }
+        delegate: Item {
+            implicitWidth: sites.width
+            implicitHeight: delegateContent.implicitHeight
 
-                delegate: Item {
-                    implicitWidth: sites.width
-                    implicitHeight: delegateContent.implicitHeight
-
-                    onActiveFocusChanged: {
-                        if (activeFocus) {
-                            site.rightButton.forceActiveFocus()
-                        }
-                    }
-
-                    ColumnLayout {
-                        id: delegateContent
-
-                        anchors.top: parent.top
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-
-                        LabelWithButtonType {
-                            id: site
-                            Layout.fillWidth: true
-
-                            text: url
-                            descriptionText: ip
-                            rightImageSource: "qrc:/images/controls/trash.svg"
-                            rightImageColor: AmneziaStyle.color.paleGray
-
-                            clickedFunction: function() {
-                                var headerText = qsTr("Remove ") + url + "?"
-                                var yesButtonText = qsTr("Continue")
-                                var noButtonText = qsTr("Cancel")
-
-                                var yesButtonFunction = function() {
-                                    SitesController.removeSite(proxySitesModel.mapToSource(index))
-                                    if (!GC.isMobile()) {
-                                        site.rightButton.forceActiveFocus()
-                                    }
-                                }
-                                var noButtonFunction = function() {
-                                    if (!GC.isMobile()) {
-                                        site.rightButton.forceActiveFocus()
-                                    }
-                                }
-
-                                showQuestionDrawer(headerText, "", yesButtonText, noButtonText, yesButtonFunction, noButtonFunction)
-                            }
-                        }
-
-                        DividerType {}
-                    }
+            onActiveFocusChanged: {
+                if (activeFocus) {
+                    site.rightButton.forceActiveFocus()
                 }
             }
 
+            ColumnLayout {
+                id: delegateContent
+
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+
+                LabelWithButtonType {
+                    id: site
+                    Layout.fillWidth: true
+
+                    text: url
+                    descriptionText: ip
+                    rightImageSource: "qrc:/images/controls/trash.svg"
+                    rightImageColor: AmneziaStyle.color.paleGray
+
+                    clickedFunction: function() {
+                        var headerText = qsTr("Remove ") + url + "?"
+                        var yesButtonText = qsTr("Continue")
+                        var noButtonText = qsTr("Cancel")
+
+                        var yesButtonFunction = function() {
+                            SitesController.removeSite(proxySitesModel.mapToSource(index))
+                            if (!GC.isMobile()) {
+                                site.rightButton.forceActiveFocus()
+                            }
+                        }
+                        var noButtonFunction = function() {
+                            if (!GC.isMobile()) {
+                                site.rightButton.forceActiveFocus()
+                            }
+                        }
+
+                        showQuestionDrawer(headerText, "", yesButtonText, noButtonText, yesButtonFunction, noButtonFunction)
+                    }
+                }
+
+                DividerType {}
+            }
         }
     }
 
