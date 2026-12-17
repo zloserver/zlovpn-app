@@ -48,7 +48,7 @@ bool SitesModel::addSite(const QString &hostname, const QString &ip)
     for (int i = 0; i < m_sites.size(); i++) {
         if (m_sites[i].first == hostname && (m_sites[i].second.isEmpty() && !ip.isEmpty())) {
             m_sites[i].second = ip;
-            QModelIndex index = createIndex(i, i);
+            QModelIndex index = createIndex(i, 0);
             emit dataChanged(index, index);
             return true;
         } else if (m_sites[i].first == hostname && (m_sites[i].second == ip)) {
