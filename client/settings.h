@@ -174,6 +174,9 @@ public:
     void setUserTokenRefreshedAt(const QDateTime &time);
     QString getSelectedRegionId();
     void setSelectedRegionId(QString id);
+    // server of the selected region, empty when any of them will do; reset when the region changes
+    QString getSelectedServerId();
+    void setSelectedServerId(const QString &id);
 
     QString getSpike();
     void setSpike(QString spike);

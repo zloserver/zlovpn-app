@@ -425,7 +425,15 @@ void Settings::setUserTokenRefreshedAt(const QDateTime &time) {
 
 QString Settings::getSelectedRegionId() { return value("User/selectedRegion", "").toString(); }
 
-void Settings::setSelectedRegionId(QString id) { setValue("User/selectedRegion", id); }
+void Settings::setSelectedRegionId(QString id) {
+    if (id != getSelectedRegionId())
+        setSelectedServerId({});
+    setValue("User/selectedRegion", id);
+}
+
+QString Settings::getSelectedServerId() { return value("User/selectedServer", "").toString(); }
+
+void Settings::setSelectedServerId(const QString &id) { setValue("User/selectedServer", id); }
 
 QString Settings::getSpike() { return value("User/spike", "").toString(); }
 

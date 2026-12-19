@@ -8,6 +8,8 @@
 #include <QTimer>
 #include <QtConcurrent>
 
+#include <algorithm>
+
 #include "core/controllers/vpnConfigurationController.h"
 #include "core/enums/apiEnums.h"
 #include "version.h"
@@ -134,6 +136,9 @@ void ConnectionController::openConnection() {
 void ConnectionController::requestConfig(const QString &regionId, quint64 attemptId) {
     m_apiAttempts++;
 
+    // asking for the same server again after it turned out to be unsupported would change nothing
+    const QString preferredServerId = m_apiAttempts == 1 ? m_regionsModel->getRequestedServerId() : QString();
+
     ServerStringRequest *request = new ServerStringRequest(this);
     connect(request, &ServerStringRequest::errorOccurred, this,
             [this, request, regionId, attemptId](const Errors errors) {
@@ -152,7 +157,7 @@ void ConnectionController::requestConfig(const QString &regionId, quint64 attemp
                 emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
             });
     connect(request, &ServerStringRequest::connectionArrived, this,
-            [this, request, regionId, attemptId](const ConnectResult &result) {
+            [this, request, regionId, attemptId, preferredServerId](const ConnectResult &result) {
                 request->deleteLater();
                 if (attemptId != m_connectionAttemptId)
                     return;
@@ -167,6 +172,13 @@ void ConnectionController::requestConfig(const QString &regionId, quint64 attemp
                     emit connectionErrorOccurred(tr("The servers of this region are not supported by the app"));
                     emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
                     return;
+                }
+
+                // the API picks another server when the chosen one is gone from the region
+                if (!preferredServerId.isEmpty() && !result.serverId.isEmpty() &&
+                    result.serverId != preferredServerId) {
+                    emit connectionNoticeOccurred(tr("Server %1 is unavailable, connecting to %2")
+                                                          .arg(preferredServerId, result.serverId));
                 }
 
                 const bool hasProfileRef = result.routingProfile.has_value() && result.routingProfile->isValid();
@@ -228,7 +240,7 @@ void ConnectionController::requestConfig(const QString &regionId, quint64 attemp
                         });
             });
 
-    m_authController->getServerConnectionString(regionId, request, QStringLiteral("profile"));
+    m_authController->getServerConnectionString(regionId, request, QStringLiteral("profile"), preferredServerId);
 }
 
 void ConnectionController::requestInlineFallback(quint64 attemptId, const QString &regionId,
@@ -274,8 +286,21 @@ void ConnectionController::connectFromCache(const QString &regionId, bool announ
         return;
     }
 
-    if (announce)
-        emit connectionNoticeOccurred(tr("No connection to the ZloVPN server, connecting with saved settings"));
+    const QString preferredServerId = m_regionsModel->getRequestedServerId();
+    const auto preferred = std::find_if(
+            m_cachedCandidates.begin(), m_cachedCandidates.end(),
+            [&preferredServerId](const ConfigCache::Server &server) { return server.serverId == preferredServerId; });
+
+    if (!preferredServerId.isEmpty() && preferred == m_cachedCandidates.end()) {
+        emit connectionNoticeOccurred(
+                tr("No saved settings for server %1, connecting to another one of this region").arg(preferredServerId));
+    } else {
+        // the chosen server goes first, the rest stay as a fallback
+        if (!preferredServerId.isEmpty())
+            std::rotate(m_cachedCandidates.begin(), preferred, preferred + 1);
+        if (announce)
+            emit connectionNoticeOccurred(tr("No connection to the ZloVPN server, connecting with saved settings"));
+    }
 
     m_cachedRegionId = regionId;
     connectNextCachedServer();

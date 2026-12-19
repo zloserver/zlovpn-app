@@ -8,6 +8,7 @@
 #include <optional>
 #include "core/configCache.h"
 #include "core/routingProfile.h"
+#include "core/serverList.h"
 #include "errorParser.h"
 #include "settings.h"
 #include "vpnconnection.h"
@@ -126,6 +127,8 @@ public:
                             QObject *parent = nullptr);
 
     const QList<RegionInfo> &getRegions() const { return m_regions; }
+    // empty until loaded, and for accounts without paid time
+    const QList<ServerInfo> &getServers() const { return m_servers; }
     ConfigCache &configCache() { return m_configCache; }
 
 public slots:
@@ -188,6 +191,7 @@ signals:
 
     void userInfoUpdated();
     void regionsUpdated();
+    void serversUpdated();
     void paymentLinkOpened();
 
     void promocodeActivated();
@@ -208,6 +212,8 @@ private:
     void loadCachedSpike();
     // after the API check: use the stored token, refreshing it if it is getting old
     void startSession();
+    void refreshServerList();
+    void setServers(const QList<ServerInfo> &servers);
     void leaveOfflineMode();
 
     void runNetworkRequest(std::function<void()> run);
@@ -227,6 +233,10 @@ private:
     QString m_token{};
     UserInfo m_userInfo{};
     QList<RegionInfo> m_regions{};
+    QList<ServerInfo> m_servers{};
+    bool m_isServerListLoading{};
+    // an answer asked for before a logout must not reach the next account
+    quint64 m_sessionId{};
     QString m_spike{};
     bool m_authenticated{};
     bool m_spikeErrored{};

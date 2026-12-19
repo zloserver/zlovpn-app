@@ -194,6 +194,9 @@ void AuthController::setUnauthenticated() {
     // saved configs hold this account's VPN keys
     m_configCache.clear();
     leaveOfflineMode();
+    ++m_sessionId;
+    m_isServerListLoading = false;
+    setServers({});
     setToken("");
 }
 
@@ -552,8 +555,57 @@ void AuthController::refreshServers() {
             m_configCache.saveRegions(serverArray);
 
             emit regionsUpdated();
+
+            // the home page asks for regions before the session is checked, the servers need a valid one
+            if (m_authenticated)
+                refreshServerList();
         });
     });
+}
+
+void AuthController::refreshServerList() {
+    // regions are requested several times in a row at startup
+    if (m_isServerListLoading)
+        return;
+    m_isServerListLoading = true;
+
+    QJsonObject body{};
+    // plain Xray JSON, enough to learn the address of a server
+    body["type"] = "xray";
+
+    runNetworkRequest([this, body, sessionId = m_sessionId]() {
+        if (sessionId != m_sessionId)
+            return;
+        const QByteArray bytes = QJsonDocument{body}.toJson();
+        QNetworkRequest request = createNetworkRequest(SERVER_KEYS_ENDPOINT, true, &bytes);
+        QNetworkReply *reply = amnApp->manager()->post(request, bytes);
+
+        connect(reply, &QNetworkReply::finished, this, [this, reply, sessionId]() {
+            QByteArray data = reply->readAll();
+            reply->deleteLater();
+            if (sessionId != m_sessionId)
+                return;
+            m_isServerListLoading = false;
+            Response response = parseNetworkReply(data, *reply);
+            if (m_offlineMode)
+                return;
+            if (!response.isOk()) {
+                // Not an error for the user: regions work without the server list. 402 means no paid time left.
+                qWarning() << "Failed to load the server list, status" << response.statusCode;
+                if (response.statusCode == 402)
+                    setServers({});
+                return;
+            }
+            setServers(ServerList::fromApi(data));
+        });
+    });
+}
+
+void AuthController::setServers(const QList<ServerInfo> &servers) {
+    if (m_servers == servers)
+        return;
+    m_servers = servers;
+    emit serversUpdated();
 }
 
 void AuthController::enterOfflineMode() {
@@ -582,12 +634,16 @@ void AuthController::enterOfflineMode() {
         m_userInfo.isValid = true;
     }
     m_regions = regions;
+    QList<ServerInfo> servers;
+    for (const RegionInfo &region : regions)
+        servers.append(ServerList::fromCache(region.id, m_configCache.servers(region.id)));
     m_offlineMode = true;
 
     qInfo() << "Offline mode: the API can't be reached, using" << regions.size() << "saved regions";
     emit offlineModeChanged();
     emit userInfoUpdated();
     emit regionsUpdated();
+    setServers(servers);
 }
 
 void AuthController::leaveOfflineMode() {

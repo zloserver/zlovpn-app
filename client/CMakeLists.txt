@@ -82,6 +82,10 @@ qt_add_executable(${PROJECT} MANUAL_FINALIZATION
         core/api/apiDiscovery.h core/api/apiDiscovery.cpp
         core/configCache.h core/configCache.cpp
         core/routingProfile.h core/routingProfile.cpp
+        core/serverList.h core/serverList.cpp
+        core/serverPinger.h core/serverPinger.cpp
+        core/exitPinger.h core/exitPinger.cpp
+        core/localXray.h core/localXray.cpp
         core/splitTunnelPolicy.h core/splitTunnelPolicy.cpp
 )
 

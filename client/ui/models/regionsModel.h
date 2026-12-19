@@ -8,7 +8,7 @@
 class RegionsModel : public QAbstractListModel {
     Q_OBJECT
 public:
-    enum Roles { NameRole = Qt::UserRole + 1, RegionImagePathRole };
+    enum Roles { NameRole = Qt::UserRole + 1, RegionImagePathRole, RegionIdRole, RegionServersRole };
 
     explicit RegionsModel(QSharedPointer<AuthController> authController, std::shared_ptr<Settings> settings,
                           QObject *parent = nullptr);
@@ -27,6 +27,8 @@ public:
                        selectedRegionChanged)
     Q_PROPERTY(QString selectedRegionDescriptionCollapsed READ getSelectedRegionDescriptionCollapsed NOTIFY
                        selectedRegionChanged)
+    // empty when any server of the region will do
+    Q_PROPERTY(QString selectedServerId READ getSelectedServerId NOTIFY selectedRegionChanged)
     Q_PROPERTY(QString selectedRegionProtocolName READ getSelectedRegionProtocolName NOTIFY selectedRegionChanged)
 
 public slots:
@@ -34,6 +36,13 @@ public slots:
 
     int getSelectedRegionIndex();
     void setSelectedRegionIndex(const int index);
+
+    // The chosen server if the region still has it
+    QString getSelectedServerId();
+    // The chosen server as it was saved: the server list may be missing or not loaded yet
+    QString getRequestedServerId();
+    // An empty id lets the API pick a server of the region
+    void selectServer(const int regionIndex, const QString &serverId);
 
     QString getSelectedRegionId();
     QString getSelectedRegionName();
@@ -45,6 +54,7 @@ public slots:
     QString getSelectedRegionProtocolName();
 
     RegionInfo getRegionInfo(const QString id);
+    QStringList getServerIds(const QString &regionId) const;
 
     static QString getRegionImagePath(const QString countryCode);
 

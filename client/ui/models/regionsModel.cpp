@@ -4,6 +4,11 @@ RegionsModel::RegionsModel(QSharedPointer<AuthController> authController, std::s
                            QObject *parent) :
     m_authController(authController), m_settings(settings), QAbstractListModel{parent} {
     connect(m_authController.get(), &AuthController::regionsUpdated, this, [this]() { resetModel(); });
+    connect(m_authController.get(), &AuthController::serversUpdated, this, [this]() {
+        if (!m_regions.isEmpty())
+            emit dataChanged(index(0), index(m_regions.size() - 1), {RegionServersRole});
+        emit selectedRegionChanged();
+    });
 }
 
 int RegionsModel::rowCount(const QModelIndex &parent) const { return m_regions.size(); }
@@ -20,6 +25,10 @@ QVariant RegionsModel::data(const QModelIndex &index, int role) const {
             return region.countryName;
         case RegionImagePathRole:
             return RegionsModel::getRegionImagePath(region.countryCode);
+        case RegionIdRole:
+            return region.id;
+        case RegionServersRole:
+            return getServerIds(region.id);
     }
 
     return QVariant();
@@ -43,9 +52,34 @@ int RegionsModel::getSelectedRegionIndex() {
 }
 
 void RegionsModel::setSelectedRegionIndex(const int index) {
-    if (index >= m_regions.size())
+    if (index < 0 || index >= m_regions.size())
         return;
     setSelectedRegionId(m_regions[index].id);
+}
+
+QString RegionsModel::getSelectedServerId() {
+    const QString serverId = getRequestedServerId();
+    return getServerIds(getSelectedRegionId()).contains(serverId) ? serverId : QString();
+}
+
+QString RegionsModel::getRequestedServerId() { return m_settings->getSelectedServerId(); }
+
+void RegionsModel::selectServer(const int regionIndex, const QString &serverId) {
+    if (regionIndex < 0 || regionIndex >= m_regions.size())
+        return;
+    // the region goes first: changing it resets the server
+    m_settings->setSelectedRegionId(m_regions[regionIndex].id);
+    m_settings->setSelectedServerId(serverId);
+    emit selectedRegionChanged();
+}
+
+QStringList RegionsModel::getServerIds(const QString &regionId) const {
+    QStringList ids;
+    for (const ServerInfo &server: m_authController->getServers()) {
+        if (server.regionId == regionId)
+            ids.append(server.id);
+    }
+    return ids;
 }
 
 QString RegionsModel::getSelectedRegionId() {
@@ -99,6 +133,8 @@ QHash<int, QByteArray> RegionsModel::roleNames() const {
 
     roles[NameRole] = "regionName";
     roles[RegionImagePathRole] = "regionImagePath";
+    roles[RegionIdRole] = "regionId";
+    roles[RegionServersRole] = "regionServers";
 
     return roles;
 }

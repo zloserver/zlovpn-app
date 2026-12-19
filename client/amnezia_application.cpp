@@ -443,6 +443,14 @@ void AmneziaApplication::initControllers() {
                                                           m_settings));
     m_engine->rootContext()->setContextProperty("ConnectionController", m_connectionController.get());
 
+    m_serverPingController.reset(new ServerPingController(m_authController));
+    m_engine->rootContext()->setContextProperty("ServerPingController", m_serverPingController.get());
+    connect(m_connectionController.get(), &ConnectionController::connectionStateChanged, m_serverPingController.get(),
+            [this]() {
+                m_serverPingController->onVpnActiveChanged(m_connectionController->isConnected() ||
+                                                           m_connectionController->isConnectionInProgress());
+            });
+
     connect(m_connectionController.get(), qOverload<const QString &>(&ConnectionController::connectionErrorOccurred),
             this, [this](const QString &errorMessage) {
                 emit m_pageController->showErrorMessage(errorMessage);

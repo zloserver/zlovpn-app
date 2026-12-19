@@ -24,6 +24,7 @@
 #include "ui/controllers/importController.h"
 #include "ui/controllers/pageController.h"
 #include "ui/controllers/routingProfileController.h"
+#include "ui/controllers/serverPingController.h"
 #include "ui/controllers/settingsController.h"
 #include "ui/controllers/sitesController.h"
 #include "ui/controllers/systemController.h"
@@ -137,6 +138,7 @@ private:
 
     QScopedPointer<ConnectionController> m_connectionController;
     QSharedPointer<RoutingProfileController> m_routingProfileController;
+    QSharedPointer<ServerPingController> m_serverPingController;
     QScopedPointer<PageController> m_pageController;
     QSharedPointer<ImportController> m_importController;
     QScopedPointer<SettingsController> m_settingsController;

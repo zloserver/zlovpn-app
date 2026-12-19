@@ -32,6 +32,8 @@ RadioButton {
     property bool showPreTextImage: false
     property real preTextImageWidth
     property real preTextImageHeight
+    // keeps texts of rows with and without an image aligned
+    property bool reservePreTextImageSpace: true
 
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
@@ -126,6 +128,7 @@ RadioButton {
                 spacing: 6
 
                 Image {
+                    visible: root.showPreTextImage || root.reservePreTextImageSpace
                     Layout.preferredWidth: 21
                     Layout.preferredHeight: 15
                     source: {

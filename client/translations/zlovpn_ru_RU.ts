@@ -210,6 +210,16 @@
         <source>Saved ZloVPN exclusions are unavailable, connecting without them</source>
         <translation>Сохранённые исключения ZloVPN недоступны, подключение без них</translation>
     </message>
+    <message>
+        <location filename="../ui/controllers/connectionController.cpp" line="0"/>
+        <source>Server %1 is unavailable, connecting to %2</source>
+        <translation>Сервер %1 недоступен, подключаемся к %2</translation>
+    </message>
+    <message>
+        <location filename="../ui/controllers/connectionController.cpp" line="0"/>
+        <source>No saved settings for server %1, connecting to another one of this region</source>
+        <translation>Для сервера %1 нет сохранённых настроек, подключаемся к другому серверу региона</translation>
+    </message>
 </context>
 <context>
     <name>ConnectionTypeSelectionDrawer</name>
@@ -779,6 +789,16 @@ Already installed containers were found on the server. All installed containers 
         <location filename="../ui/qml/Pages2/PageHome.qml" line="121"/>
         <source>No connection to the ZloVPN server, using saved settings</source>
         <translation>Нет связи с сервером ZloVPN, используем сохранённые настройки</translation>
+    </message>
+    <message>
+        <location filename="../ui/qml/Pages2/PageHome.qml" line="0"/>
+        <source>Auto</source>
+        <translation>Авто</translation>
+    </message>
+    <message>
+        <location filename="../ui/qml/Pages2/PageHome.qml" line="0"/>
+        <source>Turn off other VPN apps to measure the ping</source>
+        <translation>Чтобы измерить пинг, выключите другие VPN</translation>
     </message>
 </context>
 <context>
@@ -5419,6 +5439,19 @@ This means that AmneziaWG keeps the fast performance of the original while addin
     <message>
         <source>No connection to the ZloVPN server</source>
         <translation>Нет соединения с сервером ZloVPN</translation>
+    </message>
+</context>
+<context>
+    <name>PingType</name>
+    <message>
+        <location filename="../ui/qml/Controls2/PingType.qml" line="0"/>
+        <source>%1 ms</source>
+        <translation>%1 мс</translation>
+    </message>
+    <message>
+        <location filename="../ui/qml/Controls2/PingType.qml" line="0"/>
+        <source>n/a</source>
+        <translation>n/a</translation>
     </message>
 </context>
 </TS>

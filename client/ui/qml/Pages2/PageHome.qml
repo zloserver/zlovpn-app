@@ -227,6 +227,10 @@ PageType {
                 anchors.left: parent.left
                 anchors.right: parent.right
 
+                // the height changes when the name of the chosen server appears
+                onImplicitHeightChanged: {
+                    drawer.collapsedHeight = collapsed.implicitHeight
+                }
                 Component.onCompleted: {
                     drawer.collapsedHeight = collapsed.implicitHeight
                 }
@@ -243,7 +247,7 @@ PageType {
                     Layout.topMargin: 14
                     Layout.leftMargin: 24
                     Layout.rightMargin: 24
-                    Layout.bottomMargin: 24
+                    Layout.bottomMargin: selectedServerCaption.visible ? 0 : 24
                     Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
 
                     spacing: 0
@@ -334,6 +338,20 @@ PageType {
                         }
                     }
                 }
+
+                CaptionTextType {
+                    id: selectedServerCaption
+
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 24
+                    Layout.rightMargin: 24
+                    Layout.bottomMargin: 24
+
+                    visible: text !== ""
+                    text: RegionsModel.selectedServerId
+                    color: AmneziaStyle.color.mutedGray
+                    horizontalAlignment: Text.AlignHCenter
+                }
             }
 
             Connections {
@@ -409,6 +427,22 @@ PageType {
                     Layout.rightMargin: 16
 
                     headerText: qsTr("Regions")
+
+                    actionButtonImage: ServerPingController.canMeasure ? "qrc:/images/controls/refresh-cw.svg" : ""
+                    actionButton.enabled: !ServerPingController.isMeasuring
+                    actionButtonFunction: function() {
+                        ServerPingController.refresh()
+                    }
+                }
+
+                CaptionTextType {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+
+                    visible: ServerPingController.isBehindOtherVpn && ServerPingController.canMeasure
+                    text: qsTr("Turn off other VPN apps to measure the ping")
+                    color: AmneziaStyle.color.mutedGray
                 }
             }
 
@@ -416,8 +450,19 @@ PageType {
                 id: serversRadioButtonGroup
             }
 
+            Binding {
+                target: ServerPingController
+                property: "isWatched"
+                value: drawer.isExpanded && Qt.application.state === Qt.ApplicationActive
+            }
+
             ListView {
                 id: serversMenuContent
+
+                // region whose servers are shown
+                property string expandedRegionId: ""
+                // region to scroll to once its servers are laid out
+                property string regionIdToReveal: ""
 
                 anchors.top: serversMenuHeader.bottom
                 anchors.right: parent.right
@@ -485,6 +530,34 @@ PageType {
                     property variant delegateData: model
                     property VerticalRadioButton serverRadioButtonProperty: serverRadioButton
 
+                    readonly property int regionIndex: index
+                    readonly property bool isSelectedRegion: index === serversMenuContent.currentIndex
+                    readonly property bool hasServerChoice: regionServers.length > 1
+                    readonly property bool isServersShown: hasServerChoice
+                                                           && serversMenuContent.expandedRegionId === regionId
+
+                    function toggleServers() {
+                        if (isServersShown) {
+                            serversMenuContent.expandedRegionId = ""
+                        } else {
+                            showServers()
+                        }
+                    }
+
+                    function showServers() {
+                        serversMenuContent.regionIdToReveal = hasServerChoice ? regionId : ""
+                        serversMenuContent.expandedRegionId = regionId
+                    }
+
+                    onImplicitHeightChanged: {
+                        if (serversMenuContent.regionIdToReveal !== regionId || !isServersShown) {
+                            return
+                        }
+                        serversMenuContent.regionIdToReveal = ""
+                        const row = index
+                        Qt.callLater(function() { serversMenuContent.positionViewAtIndex(row, ListView.Contain) })
+                    }
+
                     implicitWidth: serversMenuContent.width
                     implicitHeight: serverRadioButtonContent.implicitHeight
 
@@ -505,6 +578,8 @@ PageType {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: 4
+
                             VerticalRadioButton {
                                 id: serverRadioButton
 
@@ -524,12 +599,22 @@ PageType {
 
                                 onClicked: {
                                     if (ConnectionController.isConnected) {
-                                        PageController.showNotificationMessage(qsTr("Unable to change server while there is an active connection"))
+                                        if (menuContentDelegate.hasServerChoice) {
+                                            menuContentDelegate.toggleServers()
+                                        } else {
+                                            PageController.showNotificationMessage(qsTr("Unable to change server while there is an active connection"))
+                                        }
+                                        return
+                                    }
+
+                                    if (index === RegionsModel.selectedRegionIndex) {
+                                        menuContentDelegate.toggleServers()
                                         return
                                     }
 
                                     serversMenuContent.currentIndex = index
                                     RegionsModel.selectedRegionIndex = index
+                                    menuContentDelegate.showServers()
                                 }
 
                                 MouseArea {
@@ -540,6 +625,77 @@ PageType {
 
                                 Keys.onEnterPressed: serverRadioButton.clicked()
                                 Keys.onReturnPressed: serverRadioButton.clicked()
+                            }
+
+                            PingType {
+                                ping: ServerPingController.regionPings[regionId]
+                                isMeasuring: ServerPingController.isMeasuring && regionServers.length > 0
+                            }
+
+                            ImageButtonType {
+                                implicitWidth: 40
+                                implicitHeight: 40
+
+                                // keeps the pings in one column
+                                opacity: menuContentDelegate.hasServerChoice ? 1 : 0
+                                enabled: menuContentDelegate.hasServerChoice
+
+                                image: menuContentDelegate.isServersShown ? "qrc:/images/controls/chevron-up.svg"
+                                                                          : "qrc:/images/controls/chevron-down.svg"
+
+                                onClicked: menuContentDelegate.toggleServers()
+                                Keys.onEnterPressed: menuContentDelegate.toggleServers()
+                                Keys.onReturnPressed: menuContentDelegate.toggleServers()
+                            }
+                        }
+
+                        Repeater {
+                            // the empty id is "any server of the region"
+                            model: menuContentDelegate.isServersShown ? [""].concat(regionServers) : []
+
+                            delegate: RowLayout {
+                                id: serverRow
+
+                                required property string modelData
+
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 24
+                                spacing: 4
+
+                                VerticalRadioButton {
+                                    id: serverRowButton
+
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 48
+                                    padding: 0
+
+                                    text: serverRow.modelData === "" ? qsTr("Auto") : serverRow.modelData
+                                    textMaximumLineCount: 1
+                                    reservePreTextImageSpace: false
+
+                                    checked: menuContentDelegate.isSelectedRegion
+                                             && RegionsModel.selectedServerId === serverRow.modelData
+                                    checkable: !ConnectionController.isConnected
+
+                                    onClicked: {
+                                        if (ConnectionController.isConnected) {
+                                            PageController.showNotificationMessage(qsTr("Unable to change server while there is an active connection"))
+                                            return
+                                        }
+                                        RegionsModel.selectServer(menuContentDelegate.regionIndex, serverRow.modelData)
+                                    }
+
+                                    Keys.onEnterPressed: serverRowButton.clicked()
+                                    Keys.onReturnPressed: serverRowButton.clicked()
+                                }
+
+                                PingType {
+                                    // in line with the region pings, past the chevron column
+                                    Layout.rightMargin: 44
+
+                                    ping: ServerPingController.pings[serverRow.modelData]
+                                    isMeasuring: ServerPingController.isMeasuring && serverRow.modelData !== ""
+                                }
                             }
                         }
 

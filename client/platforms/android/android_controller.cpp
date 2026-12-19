@@ -287,6 +287,23 @@ bool AndroidController::requestAuthentication()
     return result;
 }
 
+bool AndroidController::testLocalXray(const QString &configPath)
+{
+    return callActivityMethod<jboolean>("testLocalXray", "(Ljava/lang/String;)Z",
+                                        QJniObject::fromString(configPath).object<jstring>());
+}
+
+bool AndroidController::startLocalXray(const QString &configPath)
+{
+    return callActivityMethod<jboolean>("startLocalXray", "(Ljava/lang/String;)Z",
+                                        QJniObject::fromString(configPath).object<jstring>());
+}
+
+void AndroidController::stopLocalXray()
+{
+    callActivityMethod("stopLocalXray", "()V");
+}
+
 // Moving log processing to the Android side
 jclass AndroidController::log;
 jmethodID AndroidController::logDebug;

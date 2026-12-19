@@ -42,6 +42,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import com.zloserver.vpn.protocol.getStatistics
 import com.zloserver.vpn.protocol.getStatus
+import com.zloserver.vpn.protocol.xray.LocalXray
 import com.zloserver.vpn.qt.QtAndroidController
 import com.zloserver.vpn.util.LibraryLoader.loadSharedLibrary
 import com.zloserver.vpn.util.Log
@@ -719,6 +720,16 @@ class AmneziaActivity : QtActivity() {
             }
         }
     }
+
+    // Called from a worker thread of the app
+    @Suppress("unused")
+    fun testLocalXray(configPath: String): Boolean = LocalXray.test(applicationContext, configPath)
+
+    @Suppress("unused")
+    fun startLocalXray(configPath: String): Boolean = LocalXray.start(applicationContext, configPath)
+
+    @Suppress("unused")
+    fun stopLocalXray() = LocalXray.stop()
 
     /**
      * Utils methods

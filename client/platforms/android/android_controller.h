@@ -49,6 +49,11 @@ public:
     void requestNotificationPermission();
     bool requestAuthentication();
 
+    // Xray in the app process, for pings; may be called from any thread
+    bool testLocalXray(const QString &configPath);
+    bool startLocalXray(const QString &configPath);
+    void stopLocalXray();
+
     static bool initLogging();
     static void messageHandler(QtMsgType type, const QMessageLogContext &context, const QString &message);
 

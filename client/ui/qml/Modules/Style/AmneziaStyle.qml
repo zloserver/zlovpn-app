@@ -18,6 +18,8 @@ QtObject {
         readonly property color richBrown: '#633303'
         readonly property color deepBrown: '#402102'
         readonly property color vibrantRed: '#EB5757'
+        readonly property color softGreen: '#6FCF97'
+        readonly property color softYellow: '#F2C94C'
         readonly property color darkCharcoal: '#261E1A'
         readonly property color sheerWhite: Qt.rgba(1, 1, 1, 0.12)
         readonly property color translucentWhite: Qt.rgba(1, 1, 1, 0.08)
