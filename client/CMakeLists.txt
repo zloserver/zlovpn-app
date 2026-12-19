@@ -358,6 +358,7 @@ if (WIN32 OR (APPLE AND NOT IOS) OR (LINUX AND NOT ANDROID))
 
     set(HEADERS ${HEADERS}
             ${CMAKE_CURRENT_LIST_DIR}/core/ipcclient.h
+            ${CMAKE_CURRENT_LIST_DIR}/core/xrayTrafficLog.h
             ${CMAKE_CURRENT_LIST_DIR}/core/privileged_process.h
             ${CMAKE_CURRENT_LIST_DIR}/ui/systemtray_notificationhandler.h
             ${CMAKE_CURRENT_LIST_DIR}/protocols/openvpnprotocol.h
@@ -370,6 +371,7 @@ if (WIN32 OR (APPLE AND NOT IOS) OR (LINUX AND NOT ANDROID))
 
     set(SOURCES ${SOURCES}
             ${CMAKE_CURRENT_LIST_DIR}/core/ipcclient.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/xrayTrafficLog.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/privileged_process.cpp
             ${CMAKE_CURRENT_LIST_DIR}/ui/systemtray_notificationhandler.cpp
             ${CMAKE_CURRENT_LIST_DIR}/protocols/openvpnprotocol.cpp

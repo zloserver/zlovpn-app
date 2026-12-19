@@ -5,6 +5,7 @@
 #include "QProcess"
 #include "containers/containers_defs.h"
 #include "core/networkUtilities.h"
+#include "core/xrayTrafficLog.h"
 
 #include <QDir>
 #include <QTemporaryFile>
@@ -70,6 +71,11 @@ private:
 
     // "direct" outbound is in use and the kill switch has to let it through
     bool m_xrayDirect = false;
+
+    // whether split tunneling works, only with the logs on
+    bool m_logTraffic = false;
+    XrayTrafficLog m_trafficLog;
+    QTimer m_trafficLogTimer;
 
     // The tunnel has been up. From now on a failed Xray or tun2socks is restarted, with the kill switch on all along
     bool m_established = false;

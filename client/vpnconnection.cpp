@@ -404,13 +404,15 @@ void VpnConnection::appendXrayRouting() {
 
     const bool hasProviderRules = XrayRouting::hasDirectOutbound(xrayConfig);
     const bool useForSites = sitesEnabled && XrayRouting::canApplyUserRouting(xrayConfig);
+    XrayRouting::UserSites sites;
+    if (sitesEnabled)
+        sites = XrayRouting::parseUserSites(m_settings->vpnSites(m_settings->routeMode()).keys());
     if (hasProviderRules || useForSites) {
         if (!canXraySendDirect()) {
             xrayConfig = XrayRouting::stripProviderRouting(xrayConfig);
             if (hasProviderRules)
                 emit providerRoutingUnavailable();
         } else if (useForSites) {
-            const auto sites = XrayRouting::parseUserSites(m_settings->vpnSites(m_settings->routeMode()).keys());
             if (onlyListed) {
                 xrayConfig = XrayRouting::applyOnlyUserSites(xrayConfig, sites,
                                                              { m_vpnConfiguration.value(config_key::dns1).toString(),
@@ -421,8 +423,25 @@ void VpnConnection::appendXrayRouting() {
             m_sitesInXray = true;
         }
     }
-    if (sitesEnabled)
-        qInfo() << "Split tunneling by sites:" << (m_sitesInXray ? "Xray rules" : "routes");
+    const bool splitByXray = XrayRouting::hasDirectOutbound(xrayConfig);
+    if (sitesEnabled) {
+        qInfo().noquote() << "Split tunneling:" << (onlyListed ? "only" : "all except") << sites.domains.size() << "domains and"
+                          << sites.ips.size() << "networks of the user through the VPN, by"
+                          << (m_sitesInXray ? "Xray rules"
+                              : useForSites ? "routes: Xray can't send traffic directly"
+                                            : "routes: not possible with this config or platform");
+    } else {
+        qInfo() << "Split tunneling: no sites of the user";
+    }
+    qInfo().noquote() << "Split tunneling: ZloVPN exclusions"
+                      << (!hasProviderRules ? "off" : splitByXray ? "on" : "dropped, Xray can't send traffic directly")
+                      << "| kill switch" << (m_settings->isKillSwitchEnabled() ? "on" : "off") << "| local networks"
+                      << (m_settings->isExcludeLocalNetworks() ? "directly" : "through the VPN");
+
+#ifdef AMNEZIA_DESKTOP
+    if (splitByXray && m_settings->isSaveLogs())
+        xrayConfig = XrayTrafficLog::enable(xrayConfig);
+#endif
 
     m_vpnConfiguration.insert(key, xrayConfig);
 }

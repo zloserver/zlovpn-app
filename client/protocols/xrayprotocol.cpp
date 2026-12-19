@@ -17,6 +17,8 @@ namespace {
 constexpr int kNetworkCheckInterval = 1000;
 constexpr int kRestartDelay = 1000;
 constexpr int kMaxRestartDelay = 10000;
+constexpr int kFirstTrafficReport = 30 * 1000;
+constexpr int kTrafficReportInterval = 5 * 60 * 1000;
 
 bool includesPort(const QJsonValue &value, int port) {
     if (value.isDouble()) {
@@ -174,6 +176,10 @@ XrayProtocol::XrayProtocol(const QJsonObject &configuration, QObject *parent) : 
         qInfo() << "Restarting tun2socks";
         m_t2sProcess->start();
     });
+    connect(&m_trafficLogTimer, &QTimer::timeout, this, [this]() {
+        m_trafficLog.report();
+        m_trafficLogTimer.start(kTrafficReportInterval);
+    });
 }
 
 XrayProtocol::~XrayProtocol() {
@@ -198,8 +204,10 @@ ErrorCode XrayProtocol::start() {
             qWarning() << "The physical interface is gone";
             return ErrorCode::InternalError;
         }
-        qInfo() << "Direct traffic goes via" << m_defaultRoute.interfaceName << m_defaultRoute.localAddress;
+        qInfo() << "Direct traffic goes via" << m_defaultRoute.interfaceName << m_defaultRoute.localAddress << "gateway"
+                << m_defaultRoute.gateway;
     }
+    m_logTraffic = m_xrayDirect && XrayTrafficLog::isEnabled(m_xrayConfig);
 
     if (Utils::processIsRunning(Utils::executable(xrayPath, true))) {
         Utils::killProcessByName(Utils::executable(xrayPath, true));
@@ -208,9 +216,14 @@ ErrorCode XrayProtocol::start() {
     m_xrayProcess.setProcessChannelMode(QProcess::MergedChannels);
 
     connect(&m_xrayProcess, &QProcess::readyReadStandardOutput, this, [this]() {
+        // read in any case, or it piles up in memory
+        const QByteArray output = m_xrayProcess.readAllStandardOutput();
 #ifdef QT_DEBUG
-        qDebug().noquote() << "xray:" << m_xrayProcess.readAllStandardOutput();
+        qDebug().noquote() << "xray:" << output;
 #endif
+        if (m_logTraffic) {
+            m_trafficLog.addOutput(output);
+        }
     });
 
     connect(&m_xrayProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
@@ -484,6 +497,9 @@ ErrorCode XrayProtocol::startTun2Sock() {
 #endif
             m_established = true;
             m_tunnelUp = true;
+            if (m_logTraffic) {
+                m_trafficLogTimer.start(kFirstTrafficReport);
+            }
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
             if (m_defaultRoute.isValid()) {
                 m_networkTimer.start();
@@ -526,6 +542,8 @@ void XrayProtocol::stop() {
     m_networkTimer.stop();
     m_xrayRestartTimer.stop();
     m_tun2SocksRestartTimer.stop();
+    m_trafficLogTimer.stop();
+    m_trafficLog.report();
 
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
     IpcClient::Interface()->disableKillSwitch();

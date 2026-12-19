@@ -380,6 +380,18 @@ void RoutingProfileController::onConnectionStarting(const std::optional<RoutingP
     m_activeServerProfileRef = serverProfileRef;
 
     if (appliedProfile && appliedProfile->isValid()) {
+        qInfo() << "ZloVPN exclusions: profile" << appliedProfile->id << "version" << appliedProfile->version << "with"
+                << appliedProfile->domains.size() << "domains and" << appliedProfile->ips.size() << "networks";
+    } else if (inlineFallback) {
+        qInfo() << "ZloVPN exclusions: the rules that came with the config, the profile isn't loaded";
+    } else if (serverProfileRef) {
+        qInfo() << "ZloVPN exclusions: profile" << serverProfileRef->id << "isn't used, switched on:"
+                << effectivePreferenceFor(*serverProfileRef) << "only listed sites:" << isBlockedByUserSplitTunneling();
+    } else {
+        qInfo() << "ZloVPN exclusions: the server has no profile";
+    }
+
+    if (appliedProfile && appliedProfile->isValid()) {
         m_appliedActive = true;
         m_appliedProfileId = appliedProfile->id;
         m_appliedRulesCount = appliedProfile->totalRulesCount();
