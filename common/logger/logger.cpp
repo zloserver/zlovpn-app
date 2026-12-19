@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QJsonDocument>
 #include <QMetaEnum>
+#include <QRecursiveMutex>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -21,6 +22,31 @@
 #ifdef Q_OS_IOS
     #include <AmneziaVPN-Swift.h>
 #endif
+
+namespace
+{
+    constexpr qint64 kMaxLogSize = 20 * 1024 * 1024;
+    constexpr qint64 kKeptLogSize = 10 * 1024 * 1024;
+
+    // Messages come from several threads. Recursive: working with the file may give messages as well
+    QRecursiveMutex logMutex;
+
+    // Leaves the last part of a log that has grown too big
+    void trimLog(const QString &path)
+    {
+        QFile file(path);
+        if (file.size() <= kMaxLogSize || !file.open(QIODevice::ReadOnly)) {
+            return;
+        }
+        file.seek(file.size() - kKeptLogSize);
+        file.readLine(); // the rest of a cut line
+        const QByteArray tail = file.readAll();
+        file.close();
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            file.write(tail);
+        }
+    }
+}
 
 QFile Logger::m_file;
 QTextStream Logger::m_textStream;
@@ -43,7 +69,17 @@ void debugMessageHandler(QtMsgType type, const QMessageLogContext &context, cons
         return;
     }
 
-    Logger::m_textStream << qFormatLogMessage(type, context, msg) << Qt::endl << Qt::flush;
+    {
+        QMutexLocker locker(&logMutex);
+        if (Logger::m_file.isOpen()) {
+            Logger::m_textStream << qFormatLogMessage(type, context, msg) << Qt::endl << Qt::flush;
+            if (Logger::m_file.size() > kMaxLogSize) {
+                Logger::m_file.close();
+                trimLog(Logger::m_file.fileName());
+                Logger::m_file.open(QIODevice::Append | QIODevice::Text);
+            }
+        }
+    }
 
     std::cout << qFormatLogMessage(type, context, msg).toStdString() << std::endl << std::flush;
 }
@@ -63,7 +99,10 @@ bool Logger::init(bool isServiceLogger)
         return false;
     }
 
+    QMutexLocker locker(&logMutex);
+    m_file.close();
     m_file.setFileName(appDir.filePath(logFileName));
+    trimLog(m_file.fileName());
     if (!m_file.open(QIODevice::Append)) {
         qWarning() << "Cannot open log file:" << logFileName;
         return false;
@@ -73,15 +112,7 @@ bool Logger::init(bool isServiceLogger)
     m_textStream.setDevice(&m_file);
     qSetMessagePattern("%{time yyyy-MM-dd hh:mm:ss} %{type} %{message}");
 
-#if defined(Q_OS_IOS)
-    bool isIos = true;
-#else
-    bool isIos = false;
-#endif
-    
-    if (isIos || isServiceLogger) {
-        qInstallMessageHandler(debugMessageHandler);
-    }
+    qInstallMessageHandler(debugMessageHandler);
 
     return true;
 }
@@ -90,6 +121,7 @@ void Logger::deInit()
 {
     qInstallMessageHandler(nullptr);
     qSetMessagePattern("%{message}");
+    QMutexLocker locker(&logMutex);
     m_textStream.setDevice(nullptr);
     m_file.close();
 }
@@ -185,6 +217,7 @@ bool Logger::openLogsFolder(bool isServiceLogger)
 
 void Logger::clearLogs(bool isServiceLogger)
 {
+    QMutexLocker locker(&logMutex);
     bool isLogActive = m_file.isOpen();
     m_file.close();
 

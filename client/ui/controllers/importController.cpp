@@ -290,7 +290,6 @@ void ImportController::importConfig()
         }
     } else {
         qDebug() << "Failed to import profile";
-        qDebug().noquote() << QJsonDocument(m_config).toJson();
         emit importErrorOccurred(ErrorCode::ImportInvalidConfigError, false);
     }
 

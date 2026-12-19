@@ -61,6 +61,9 @@ void IpcProcessTun2Socks::start()
 
 void IpcProcessTun2Socks::bingus() {
     QString line = m_t2sProcess.data()->readAllStandardOutput();
+    if (line.trimmed().isEmpty()) {
+        return;
+    }
     qDebug().noquote() << "tun2socks: " << line;
     if (line.contains("[STACK] tun://") && line.contains("<-> socks5://127.0.0.1")) {
         emit setConnectionState(Vpn::ConnectionState::Connected);
