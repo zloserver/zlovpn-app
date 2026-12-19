@@ -397,7 +397,9 @@ jobs:
       - name: "Download sparkle"
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          wget -O Sparkle.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/2.6.4/Sparkle-2.6.4.tar.xz
+          curl --fail --silent --show-error --location --retry 3 \
+            --output Sparkle.tar.xz \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.6.4/Sparkle-2.6.4.tar.xz
           mkdir -p sparkle
           tar -xzvf Sparkle.tar.xz -C sparkle
 
