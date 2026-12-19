@@ -33,7 +33,9 @@ public:
     static QString getGatewayAndIface();
     // Returns the Interface Index that could Route to dst
     static int AdapterIndexTo(const QHostAddress& dst);
-    // Invalid when there is no network. The routes of our tunnels (0.0.0.0/1 and 128.0.0.0/1) don't count, so it also
+    // The routes that send all the IPv4 traffic to a tunnel and leave the default route of the system as it is.
+    static const QStringList &allTrafficRoutes();
+    // Invalid when there is no network. The routes of our tunnels (allTrafficRoutes) don't count, so it also
     // works while connected. macOS and Windows only.
     static DefaultRoute getDefaultRoute();
     // Is there a route to this very address via the gateway. macOS and Windows only.

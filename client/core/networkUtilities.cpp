@@ -524,6 +524,19 @@ namespace
 #endif
 } // namespace
 
+const QStringList &NetworkUtilities::allTrafficRoutes()
+{
+#if defined(Q_OS_MAC) && !defined(Q_OS_IOS)
+    // Not 0.0.0.0/1: for a socket bound to an interface, as Xray's "direct" is, macOS ends up looking for the route to
+    // 0.0.0.0. It has to find the default route there, or the socket gets "no route to host".
+    static const QStringList routes = { "1.0.0.0/8",  "2.0.0.0/7",  "4.0.0.0/6",  "8.0.0.0/5",
+                                        "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/1" };
+#else
+    static const QStringList routes = { "0.0.0.0/1", "128.0.0.0/1" };
+#endif
+    return routes;
+}
+
 DefaultRoute NetworkUtilities::getDefaultRoute()
 {
 #ifdef Q_OS_WIN

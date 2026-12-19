@@ -106,9 +106,8 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state) {
                             IpcClient::Interface()->routeAddList(gateway, SplitTunnelPolicy::localUnicastNetworks(),
                                                                  !physical.isValid());
 
-                        IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(), QStringList() << "0.0.0.0/1", false);
-                        IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(), QStringList()
-                                                                                                  << "128.0.0.0/1", false);
+                        IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(),
+                                                             NetworkUtilities::allTrafficRoutes(), false);
 
                         if (userSitesExcluded)
                             addSitesRoutes(m_vpnProtocol->routeGateway(), Settings::VpnAllExceptSites);
