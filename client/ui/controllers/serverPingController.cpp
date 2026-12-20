@@ -64,6 +64,8 @@ void ServerPingController::setWatched(bool isWatched) {
     if (m_isWatched == isWatched)
         return;
     m_isWatched = isWatched;
+    if (m_isWatched)
+        qInfo() << "Server list opened:" << m_servers.size() << "servers, VPN active:" << m_isVpnActive;
     emit stateChanged();
     refreshIfStale();
 }
@@ -138,6 +140,7 @@ void ServerPingController::cancel() {
     if (!isMeasuring())
         return;
     m_batchId = 0;
+    qInfo() << "Server pings cancelled";
     emit cancelRequested();
     emit exitStopRequested();
     emit stateChanged();

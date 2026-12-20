@@ -596,7 +596,9 @@ void AuthController::refreshServerList() {
                     setServers({});
                 return;
             }
-            setServers(ServerList::fromApi(data));
+            const QList<ServerInfo> servers = ServerList::fromApi(data);
+            qInfo() << "Server list loaded:" << servers.size() << "servers";
+            setServers(servers);
         });
     });
 }
