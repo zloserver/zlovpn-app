@@ -96,14 +96,6 @@
     </message>
 </context>
 <context>
-    <name>ConnectButton</name>
-    <message>
-        <location filename="../ui/qml/Components/ConnectButton.qml" line="28"/>
-        <source>Unable to disconnect during configuration preparation</source>
-        <translation>Невозможно отключиться во время подготовки конфигурации</translation>
-    </message>
-</context>
-<context>
     <name>ConnectionController</name>
     <message>
         <location filename="../ui/controllers/connectionController.cpp" line="351"/>
@@ -2323,6 +2315,26 @@ Already installed containers were found on the server. All installed containers 
 <context>
     <name>PageSettingsConnection</name>
     <message>
+        <location filename="../ui/qml/Pages2/PageSettingsConnection.qml" line="64"/>
+        <source>Auto reconnect</source>
+        <translation>Автопереподключение</translation>
+    </message>
+    <message>
+        <location filename="../ui/qml/Pages2/PageSettingsConnection.qml" line="86"/>
+        <source>The iPhone brings the VPN back even if the app is closed. Only the app can turn it off then: turned off in the iPhone settings, it comes back</source>
+        <translation>iPhone вернёт VPN, даже если приложение закрыто. Выключить его тогда можно только в приложении: после выключения в настройках iPhone он включится снова</translation>
+    </message>
+    <message>
+        <location filename="../ui/qml/Pages2/PageSettingsConnection.qml" line="85"/>
+        <source>Also with the app closed</source>
+        <translation>И при закрытом приложении</translation>
+    </message>
+    <message>
+        <location filename="../ui/qml/Pages2/PageSettingsConnection.qml" line="65"/>
+        <source>The VPN comes back by itself if the connection drops</source>
+        <translation>VPN включится сам, если соединение оборвётся</translation>
+    </message>
+    <message>
         <location filename="../ui/qml/Pages2/PageSettingsConnection.qml" line="53"/>
         <source>Connection</source>
         <translation>Соединение</translation>
@@ -4174,6 +4186,11 @@ and will not be shared or disclosed to the Amnezia or any third parties</source>
         <location filename="../core/errorstrings.cpp" line="14"/>
         <source>Background service is not running</source>
         <translation>Фоновая служба не запущена</translation>
+    </message>
+    <message>
+        <location filename="../core/errorstrings.cpp" line="15"/>
+        <source>No network connection</source>
+        <translation>Нет подключения к сети</translation>
     </message>
     <message>
         <location filename="../core/errorstrings.cpp" line="17"/>

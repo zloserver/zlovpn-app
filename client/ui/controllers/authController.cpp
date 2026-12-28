@@ -17,6 +17,8 @@
 
 #include <endpoints.h>
 
+#include <algorithm>
+
 #ifdef Q_OS_IOS
 #include <AmneziaVPN-Swift.h>
 #include <StoreKitCallbacks.h>
@@ -28,6 +30,22 @@ namespace {
     // docs: design.md, sections 4 and 5
     constexpr int API_TIMEOUT_MS = 20000;
     constexpr int TOKEN_REFRESH_INTERVAL_DAYS = 7;
+    constexpr int FIRST_RETRY_MS = 2000;
+    constexpr int MAX_RETRY_MS = 60000;
+    // after the VPN went up or down
+    constexpr int NETWORK_SETTLE_MS = 1000;
+
+    bool isVpnChanging(Vpn::ConnectionState state) {
+        switch (state) {
+            case Vpn::ConnectionState::Preparing:
+            case Vpn::ConnectionState::Connecting:
+            case Vpn::ConnectionState::Reconnecting:
+            case Vpn::ConnectionState::Disconnecting:
+                return true;
+            default:
+                return false;
+        }
+    }
 }
 
 static QString localizeDaysLeft(qint64 days) {
@@ -114,7 +132,10 @@ AuthController::AuthController(QSharedPointer<VpnConnection> vpnConnection, std:
     connect(m_vpnConnection.get(), &VpnConnection::connectionStateChanged, this,
             [this](Vpn::ConnectionState state, bool getLastError) {
                 m_connected = state == Vpn::ConnectionState::Connected;
+                onVpnStateChanged(state);
             });
+    m_retryTimer.setSingleShot(true);
+    connect(&m_retryTimer, &QTimer::timeout, this, &AuthController::retry);
 
     m_token = m_settings->getUserToken();
 
@@ -129,6 +150,8 @@ AuthController::AuthController(QSharedPointer<VpnConnection> vpnConnection, std:
         leaveOfflineMode();
         m_spike = baseUrl;
         m_spikeErrored = false;
+        m_isApiChecked = false;
+        m_retryCount = 0;
         emit spikeUpdated();
         checkApiCompatibility();
     });
@@ -172,19 +195,22 @@ void AuthController::setToken(const QString &token) {
     m_authenticated = !m_token.isEmpty();
     bool authenticationStateChanged = previousState != m_authenticated;
 
-    if (m_authenticated) {
-        refreshUserInfo();
-        refreshServers();
-        
-#ifdef Q_OS_IOS
-        if (!m_storeKitListening) {
-            ZloVPN::createStoreKitListener();
-            m_storeKitListening = true;
-        }
-#endif
-    }
+    if (m_authenticated)
+        loadAccount();
 
     emit tokenUpdated(authenticationStateChanged);
+}
+
+void AuthController::loadAccount() {
+    refreshUserInfo();
+    refreshServers();
+
+#ifdef Q_OS_IOS
+    if (!m_storeKitListening) {
+        ZloVPN::createStoreKitListener();
+        m_storeKitListening = true;
+    }
+#endif
 }
 
 void AuthController::setUnauthenticated() {
@@ -196,9 +222,24 @@ void AuthController::setUnauthenticated() {
     leaveOfflineMode();
     ++m_sessionId;
     m_isServerListLoading = false;
+    m_isServerListKnown = false;
+    m_retryTimer.stop();
     setServers({});
     setToken("");
 }
+
+// Logging out also turns the VPN off, so only for the token in use. A refresh replaces it, and the answer to a request
+// sent before with the previous one says nothing about the account
+void AuthController::onUnauthorized(const QNetworkReply &reply) {
+    if (reply.request().rawHeader("Authorization") != authorizationHeader()) {
+        qWarning() << "401 for a replaced token, staying logged in";
+        return;
+    }
+    qWarning() << "The API doesn't accept the token any more, logging out";
+    setUnauthenticated();
+}
+
+QByteArray AuthController::authorizationHeader() const { return QString("Bearer " + m_token).toUtf8(); }
 
 void AuthController::startSession() {
     if (!hasToken()) {
@@ -354,7 +395,7 @@ void AuthController::changeEmail(const QString &newEmail) {
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
 
                 emit errorOccurred(*response.errors);
@@ -383,7 +424,7 @@ void AuthController::activatePromocode(const QString &promocode) {
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
 
                 emit errorOccurred(*response.errors);
@@ -400,16 +441,24 @@ void AuthController::checkApiCompatibility() {
     runNetworkRequest([this]() {
         QNetworkRequest request = createNetworkRequest(API_COMPAT_ENDPOINT, false);
         QNetworkReply *reply = amnApp->manager()->get(request);
+        m_apiCheckReply = reply;
 
         connect(reply, &QNetworkReply::finished, this, [this, reply]() {
             QByteArray data = reply->readAll();
             reply->deleteLater();
             Response response = parseNetworkReply(data, *reply);
+            const bool isRepeated = m_retryCount > 0;
 
             if (!response.isOk()) {
-                emit errorOccurred(*response.errors);
+                // Without this check there is no session, so no balance and no server list either
+                qWarning() << "API check failed, status" << response.statusCode;
+                scheduleRetry();
+                if (!isRepeated)
+                    emit errorOccurred(*response.errors);
                 return;
             }
+            m_isApiChecked = true;
+            m_retryCount = 0;
 
             QJsonDocument document = QJsonDocument::fromJson(data);
             QJsonObject object = document.object();
@@ -422,6 +471,14 @@ void AuthController::checkApiCompatibility() {
                 m_updateRequired = true;
             } else {
                 m_updateRequired = false;
+            }
+
+            // The user is already using the app, and the signals below would throw them back to the home page.
+            // The token is refreshed at the next start.
+            if (isRepeated && !m_updateRequired && hasToken()) {
+                m_authenticated = true;
+                loadAccount();
+                return;
             }
             emit apiCompatibilityChanged();
         });
@@ -474,7 +531,7 @@ void AuthController::refreshUserInfo() {
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
 
                 emit errorOccurred(*response.errors);
@@ -532,8 +589,12 @@ void AuthController::refreshServers() {
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
+
+                // the server list is loaded after the regions
+                if (m_authenticated && isServerListMissing())
+                    scheduleRetry();
 
                 emit errorOccurred(*response.errors);
                 return;
@@ -579,6 +640,7 @@ void AuthController::refreshServerList() {
         const QByteArray bytes = QJsonDocument{body}.toJson();
         QNetworkRequest request = createNetworkRequest(SERVER_KEYS_ENDPOINT, true, &bytes);
         QNetworkReply *reply = amnApp->manager()->post(request, bytes);
+        m_serverListReply = reply;
 
         connect(reply, &QNetworkReply::finished, this, [this, reply, sessionId]() {
             QByteArray data = reply->readAll();
@@ -592,15 +654,70 @@ void AuthController::refreshServerList() {
             if (!response.isOk()) {
                 // Not an error for the user: regions work without the server list. 402 means no paid time left.
                 qWarning() << "Failed to load the server list, status" << response.statusCode;
-                if (response.statusCode == 402)
+                if (response.statusCode == 402) {
+                    m_isServerListKnown = true;
                     setServers({});
+                } else if (!m_isServerListKnown) {
+                    scheduleRetry();
+                }
                 return;
             }
+            m_isServerListKnown = true;
+            m_retryCount = 0;
             const QList<ServerInfo> servers = ServerList::fromApi(data);
             qInfo() << "Server list loaded:" << servers.size() << "servers";
             setServers(servers);
         });
     });
+}
+
+void AuthController::scheduleRetry() {
+    const int delay = std::min(FIRST_RETRY_MS << std::min(m_retryCount, 5), MAX_RETRY_MS);
+    ++m_retryCount;
+    m_retryTimer.start(delay);
+}
+
+void AuthController::retry() {
+    // Requests are easily lost while the VPN goes up or down; onVpnStateChanged() comes back here after that.
+    // Before signing in nothing depends on them.
+    if (!isServerListMissing() || m_discovery->state() != ApiDiscovery::State::Found || isVpnChanging(m_vpnState))
+        return;
+
+    // a request sent before the VPN went up or down gets no answer, see AmneziaApplication::resetNetworkConnections()
+    for (QNetworkReply *reply : {m_apiCheckReply.data(), m_serverListReply.data()}) {
+        if (reply && reply->isRunning()) {
+            m_retryCount = std::max(m_retryCount, 1); // not an error to show
+            reply->abort();
+        }
+    }
+
+    // a timer started before would cut the new request off
+    m_retryTimer.stop();
+    if (!m_isApiChecked)
+        checkApiCompatibility();
+    else if (m_authenticated)
+        refreshServerList();
+}
+
+void AuthController::loadMissingServerList() {
+    const bool isLoading = (m_apiCheckReply && m_apiCheckReply->isRunning()) ||
+                           (m_serverListReply && m_serverListReply->isRunning());
+    if (!isLoading)
+        retry();
+}
+
+void AuthController::onConnectionsReset() {
+    if (isServerListMissing())
+        m_retryTimer.start(NETWORK_SETTLE_MS);
+}
+
+void AuthController::onVpnStateChanged(Vpn::ConnectionState state) {
+    if (state == m_vpnState)
+        return;
+    m_vpnState = state;
+    // an attempt to connect may also end with an error, without a reset
+    if (isServerListMissing() && !isVpnChanging(state))
+        m_retryTimer.start(NETWORK_SETTLE_MS);
 }
 
 void AuthController::setServers(const QList<ServerInfo> &servers) {
@@ -640,6 +757,7 @@ void AuthController::enterOfflineMode() {
     for (const RegionInfo &region : regions)
         servers.append(ServerList::fromCache(region.id, m_configCache.servers(region.id)));
     m_offlineMode = true;
+    m_isServerListKnown = false; // only the saved servers, so load it once the API is back
 
     qInfo() << "Offline mode: the API can't be reached, using" << regions.size() << "saved regions";
     emit offlineModeChanged();
@@ -689,7 +807,7 @@ void AuthController::getServerConnectionString(const QString &regionId, ServerSt
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
 
                 emit safeRequest->errorOccurred(*response.errors);
@@ -739,7 +857,7 @@ void AuthController::fetchRoutingProfile(const QString &profileId, RoutingProfil
             }
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
 
                 emit safeRequest->errorOccurred(*response.errors);
@@ -790,7 +908,7 @@ void AuthController::openPaymentLink() {
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
 
                 emit errorOccurred(*response.errors);
@@ -825,7 +943,7 @@ void AuthController::openAccountSettings() {
             Response response = parseNetworkReply(data, *reply);
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
 
                 emit errorOccurred(*response.errors);
@@ -884,7 +1002,7 @@ void AuthController::notifyTransaction(const QString &signedPayload, NotifyTrans
             
             if (!response.isOk()) {
                 if (response.statusCode == 401) {
-                    setUnauthenticated();
+                    onUnauthorized(*reply);
                 }
                 
                 emit transactionRequest->errorOccurred(*response.errors);
@@ -941,7 +1059,7 @@ QNetworkRequest AuthController::createNetworkRequest(const QString &endpoint, bo
     request.setTransferTimeout(API_TIMEOUT_MS);
 
     if (needsAuthorization) {
-        request.setRawHeader("Authorization", QString("Bearer " + m_token).toUtf8());
+        request.setRawHeader("Authorization", authorizationHeader());
     }
 
     if (array) {

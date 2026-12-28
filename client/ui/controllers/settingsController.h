@@ -59,6 +59,12 @@ public slots:
     bool isAutoConnectEnabled();
     void toggleAutoConnect(bool enable);
 
+    bool isAutoReconnectEnabled();
+    void toggleAutoReconnect(bool enable);
+
+    bool isAlwaysOnEnabled();
+    void toggleAlwaysOn(bool enable);
+
     bool isAutoStartEnabled();
     void toggleAutoStart(bool enable);
 

@@ -103,12 +103,14 @@ signals:
 private:
     struct InFlightFetch {
         int requestedVersion{0};
+        bool isSlow{false};
         QList<FetchCallback> callbacks;
     };
 
     std::optional<RoutingProfileRef> computeCurrentRef() const;
     void syncCurrentProfile(bool allowNetworkFetch);
     void applyLoadedProfileForCurrentRef();
+    void restoreConnectionContext();
     static QString localizeRuleCount(int count);
 
     QSharedPointer<AuthController> m_authController;

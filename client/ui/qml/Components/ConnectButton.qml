@@ -21,14 +21,6 @@ Button {
 
     text: ConnectionController.connectionStateText
 
-    Connections {
-        target: ConnectionController
-
-        function onPreparingConfig() {
-            PageController.showNotificationMessage(qsTr("Unable to disconnect during configuration preparation"))
-        }
-    }
-
 //    enabled: !ConnectionController.isConnectionInProgress
 
     background: Item {

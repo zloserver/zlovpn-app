@@ -50,6 +50,8 @@ public slots:
                       const QJsonObject &vpnConfiguration);
 
     void disconnectFromVpn();
+    void onServiceLost();
+    void releaseStoppedConnection();
 
 
     void addRoutes(const QStringList &ips);
@@ -78,6 +80,8 @@ private:
     QJsonObject m_vpnConfiguration;
     QJsonObject m_routeMode;
     QString m_remoteAddress;
+    // why connecting has failed before there was a protocol to ask
+    ErrorCode m_connectError = ErrorCode::NoError;
 
     // The user's sites are sorted out by Xray rules in this connection, not by routes
     bool m_sitesInXray = false;
@@ -104,6 +108,7 @@ private:
     void appendSplitTunnelingConfig();
     void appendKillSwitchConfig();
     void setLocalDomainsResolver(bool connected);
+    void dropProtocol();
     void removeExcludedRoutes(const QString &gateway);
 };
 

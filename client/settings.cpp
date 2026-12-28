@@ -409,6 +409,14 @@ void Settings::setProviderRoutingEnabled(const QString &profileId, bool enabled)
     m_settings.sync();
 }
 
+QJsonObject Settings::lastAppliedRouting() const {
+    return QJsonObject::fromVariantMap(value("Conf/lastAppliedRouting").toMap());
+}
+
+void Settings::setLastAppliedRouting(const QJsonObject &routing) {
+    setValue("Conf/lastAppliedRouting", routing.toVariantMap());
+}
+
 QString Settings::getUserToken() { return value("User/token", "").toString(); }
 
 void Settings::setUserToken(QString token) {

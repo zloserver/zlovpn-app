@@ -70,6 +70,14 @@ public:
     bool isAutoConnect() const { return value("Conf/autoConnect", false).toBool(); }
     void setAutoConnect(bool enabled) { setValue("Conf/autoConnect", enabled); }
 
+    // bring the VPN back when it stops without the user asking for it
+    bool isAutoReconnect() const { return value("Conf/autoReconnect", true).toBool(); }
+    void setAutoReconnect(bool enabled) { setValue("Conf/autoReconnect", enabled); }
+
+    // iOS only: bring it back with the app closed too
+    bool isAlwaysOn() const { return value("Conf/alwaysOn", false).toBool(); }
+    void setAlwaysOn(bool enabled) { setValue("Conf/alwaysOn", enabled); }
+
     bool isStartMinimized() const { return value("Conf/startMinimized", false).toBool(); }
     void setStartMinimized(bool enabled) { setValue("Conf/startMinimized", enabled); }
 
@@ -158,6 +166,9 @@ public:
     // empty when the user has not explicitly chosen yet (falls back to profile's defaultEnabled)
     std::optional<bool> providerRoutingEnabled(const QString &profileId) const;
     void setProviderRoutingEnabled(const QString &profileId, bool enabled);
+    // the exclusions of the last started connection: on mobile platforms it may live longer than the app
+    QJsonObject lastAppliedRouting() const;
+    void setLastAppliedRouting(const QJsonObject &routing);
     QString getInstallationUuid(const bool needCreate);
 
     void resetGatewayEndpoint();

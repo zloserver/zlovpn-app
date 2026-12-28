@@ -1,6 +1,9 @@
 #ifndef CONNECTIONCONTROLLER_H
 #define CONNECTIONCONTROLLER_H
 
+#include <QElapsedTimer>
+#include <QTimer>
+
 #include "protocols/vpnprotocol.h"
 #include "ui/controllers/authController.h"
 #include "ui/controllers/importController.h"
@@ -33,6 +36,8 @@ public:
 
     bool isConnected() const;
     bool isConnectionInProgress() const;
+    // the VPN has stopped by itself and is being brought back: the user didn't ask for anything, so no error messages
+    bool isAutoReconnecting() const;
     QString connectionStateText() const;
 
 public slots:
@@ -57,6 +62,8 @@ signals:
     void connectToVpn(int serverIndex, const ServerCredentials &credentials, DockerContainer container,
                       const QJsonObject &vpnConfiguration);
     void disconnectFromVpn();
+    // the VPN is off and nobody is going to bring it back
+    void connectionAbandoned();
     void connectionStateChanged();
 
     void connectionErrorOccurred(const QString &errorMessage);
@@ -66,7 +73,6 @@ signals:
     void noInstalledContainers();
 
     void connectButtonClicked();
-    void preparingConfig();
 
     void updateApiConfigFromGateway();
     void updateApiConfigFromTelegram();
@@ -83,6 +89,12 @@ private:
 
     void continueConnection();
 
+    void startConnection();
+    bool isUnexpectedStop(Vpn::ConnectionState state) const;
+    void scheduleAutoReconnect();
+    void autoReconnect();
+    void stopAutoReconnect();
+
     // docs: design.md, section 7
     void requestConfig(const QString &regionId, quint64 attemptId);
     void requestInlineFallback(quint64 attemptId, const QString &regionId, const ConnectResult &baseResult);
@@ -91,6 +103,7 @@ private:
     void connectWithConfig(const QString &regionId, const QString &cacheUrl, const QString &connectUrl,
                            const QString &serverId, const std::optional<RoutingProfileRef> &routingProfileRef,
                            const std::optional<RoutingProfile> &appliedProfile, bool inlineFallback);
+    void clearPendingConfig();
 
     QSharedPointer<ImportController> m_importController;
     QSharedPointer<AuthController> m_authController;
@@ -126,6 +139,25 @@ private:
     // saved servers of m_cachedRegionId still to try
     QString m_cachedRegionId;
     QList<ConfigCache::Server> m_cachedCandidates;
+
+    // Bringing the VPN back on desktop. On mobile platforms the system or the VPN service does it, with the app closed too
+    struct ActiveConfig {
+        QString regionId;
+        QString cacheUrl;
+        QString connectUrl;
+        QString serverId;
+        std::optional<RoutingProfileRef> routingProfileRef;
+        std::optional<RoutingProfile> appliedProfile;
+        bool inlineFallback = false;
+    };
+    QString m_pendingConnectUrl;
+    // the config of the current connection, set while the user wants the VPN to be on
+    std::optional<ActiveConfig> m_activeConfig;
+    bool m_isAutoReconnecting = false;
+    int m_autoReconnectAttempts = 0;
+    QTimer m_autoReconnectTimer;
+    QTimer m_connectingTimer;
+    QElapsedTimer m_connectedTimer;
 };
 
 #endif // CONNECTIONCONTROLLER_H

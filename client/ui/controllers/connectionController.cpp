@@ -16,6 +16,18 @@
 
 #include "amnezia_application.h"
 
+namespace {
+    constexpr int FIRST_RECONNECT_DELAY_MS = 1000;
+    constexpr int MAX_RECONNECT_DELAY_MS = 30000;
+    constexpr int SAME_SERVER_ATTEMPTS = 2;
+    // the slowest one, Windows, takes about 10 seconds
+    constexpr int CONNECTING_TIMEOUT_MS = 60000;
+    // a connection that lives less is brought back with a growing delay
+    constexpr int STABLE_CONNECTION_MS = 60000;
+    // how long to wait for the API when there are saved configs to connect with
+    constexpr int API_ANSWER_TIMEOUT_MS = 7000;
+}
+
 ConnectionController::ConnectionController(const QSharedPointer<ImportController> importController,
                                            const QSharedPointer<AuthController> authController,
                                            const QSharedPointer<RoutingProfileController> &routingProfileController,
@@ -35,11 +47,14 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
             Qt::QueuedConnection);
     connect(this, &ConnectionController::disconnectFromVpn, m_vpnConnection.get(), &VpnConnection::disconnectFromVpn,
             Qt::QueuedConnection);
+    connect(this, &ConnectionController::connectionAbandoned, m_vpnConnection.get(),
+            &VpnConnection::releaseStoppedConnection, Qt::QueuedConnection);
     connect(m_vpnConnection.get(), &VpnConnection::providerRoutingUnavailable, this, [this]() {
         m_routingProfileController->onProviderRoutingUnavailable();
         emit connectionNoticeOccurred(tr("Failed to turn on ZloVPN exclusions, connecting without them"));
     });
     connect(m_vpnConnection.get(), &VpnConnection::splitTunnelingFailed, this, [this]() {
+        qWarning() << "The VPN is turned off: split tunneling by apps can't be started";
         emit splitTunnelingFailed();
         closeConnection();
     });
@@ -48,7 +63,7 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
 
     connect(m_importController.get(), qOverload<const QString &, bool>(&ImportController::importErrorOccurred), this,
             [this](const QString &errorMessage, bool goToPageHome) {
-                if (m_vpnConnection->connectionState() != Vpn::ConnectionState::Preparing)
+                if (m_state != Vpn::ConnectionState::Preparing && !m_isAutoReconnecting)
                     return;
 
                 emit connectionErrorOccurred(errorMessage);
@@ -57,7 +72,7 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
 
     connect(m_importController.get(), qOverload<ErrorCode, bool>(&ImportController::importErrorOccurred), this,
             [this](const ErrorCode errorCode, bool goToHome) {
-                if (m_vpnConnection->connectionState() != Vpn::ConnectionState::Preparing)
+                if (m_state != Vpn::ConnectionState::Preparing && !m_isAutoReconnecting)
                     return;
 
                 emit connectionErrorOccurred(errorCode);
@@ -72,6 +87,8 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
 
     connect(m_authController.get(), &AuthController::tokenUpdated, this, [this]() {
         if (!m_authController->isAuthenticated()) {
+            if (isConnected() || isConnectionInProgress())
+                qWarning() << "The VPN is turned off: the account is logged out";
             closeConnection();
         }
     });
@@ -82,17 +99,32 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
         if (!m_authController->isAuthenticated() && !m_authController->isOfflineMode())
             return;
 
-        if (m_isFirstStart && m_settings->isAutoConnect()) {
+        // the session may be checked late, when the user has already connected
+        if (m_isFirstStart && m_settings->isAutoConnect() && !isConnected() && !isConnectionInProgress()) {
             openConnection();
         }
 
         m_isFirstStart = false;
     });
 
+    m_autoReconnectTimer.setSingleShot(true);
+    connect(&m_autoReconnectTimer, &QTimer::timeout, this, &ConnectionController::autoReconnect);
+    m_connectingTimer.setSingleShot(true);
+    m_connectingTimer.setInterval(CONNECTING_TIMEOUT_MS);
+    connect(&m_connectingTimer, &QTimer::timeout, this, [this]() {
+        qWarning() << "Auto reconnect: no result of connecting in" << CONNECTING_TIMEOUT_MS / 1000 << "s";
+        emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Disconnected);
+    });
+
     m_state = Vpn::ConnectionState::Disconnected;
 }
 
 void ConnectionController::openConnection() {
+    stopAutoReconnect();
+    startConnection();
+}
+
+void ConnectionController::startConnection() {
     // #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
     //     if (!Utils::processIsRunning(Utils::executable(SERVICE_NAME, false), true))
     //     {
@@ -105,17 +137,14 @@ void ConnectionController::openConnection() {
     QJsonObject serverConfig = m_serversModel->getServerConfig(serverIndex);
     auto configVersion = serverConfig.value(config_key::configVersion).toInt();*/
 
+    m_isFirstStart = false;
     emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Preparing);
 
     ++m_connectionAttemptId;
     m_reconnectPending = false;
     m_serversModel->clearServers();
     m_cachedCandidates.clear();
-    m_pendingUrl.clear();
-    m_pendingServerId.clear();
-    m_pendingRoutingProfileRef.reset();
-    m_pendingAppliedProfile.reset();
-    m_pendingInlineFallback = false;
+    clearPendingConfig();
 
     QString selectedRegionId = m_regionsModel->getSelectedRegionId();
     if (selectedRegionId.isEmpty()) {
@@ -152,6 +181,10 @@ void ConnectionController::requestConfig(const QString &regionId, quint64 attemp
                     connectFromCache(regionId, true);
                     return;
                 }
+
+                // logged out or not paid: more attempts won't help, and the user has to see why
+                if (errors.statusCode == 401 || errors.statusCode == 402)
+                    stopAutoReconnect();
 
                 emit connectionErrorOccurred(errors.errorMessage);
                 emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
@@ -214,6 +247,7 @@ void ConnectionController::requestConfig(const QString &regionId, quint64 attemp
                             }
 
                             if (error && (error->statusCode == 401 || error->statusCode == 402)) {
+                                stopAutoReconnect();
                                 emit connectionErrorOccurred(error->errorMessage);
                                 emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Error, false);
                                 return;
@@ -241,6 +275,22 @@ void ConnectionController::requestConfig(const QString &regionId, quint64 attemp
             });
 
     m_authController->getServerConnectionString(regionId, request, QStringLiteral("profile"), preferredServerId);
+
+    // A blocked API often doesn't refuse but keeps silent. The timer goes away together with the answered request
+    const QList<ConfigCache::Server> saved = m_authController->configCache().servers(regionId);
+    const bool canUseSaved =
+            std::any_of(saved.begin(), saved.end(), [&preferredServerId](const ConfigCache::Server &server) {
+                return preferredServerId.isEmpty() || server.serverId == preferredServerId;
+            });
+    if (canUseSaved) {
+        QTimer::singleShot(API_ANSWER_TIMEOUT_MS, request, [this, regionId, attemptId]() {
+            if (attemptId != m_connectionAttemptId)
+                return;
+            qWarning() << "No answer from the API in" << API_ANSWER_TIMEOUT_MS << "ms";
+            ++m_connectionAttemptId; // a late answer is not needed
+            connectFromCache(regionId, true);
+        });
+    }
 }
 
 void ConnectionController::requestInlineFallback(quint64 attemptId, const QString &regionId,
@@ -335,6 +385,7 @@ void ConnectionController::connectWithConfig(const QString &regionId, const QStr
                                              const std::optional<RoutingProfile> &appliedProfile, bool inlineFallback) {
     m_pendingRegionId = regionId;
     m_pendingUrl = cacheUrl;
+    m_pendingConnectUrl = connectUrl;
     m_pendingServerId = serverId;
     m_pendingRoutingProfileRef = routingProfileRef;
     m_pendingAppliedProfile = appliedProfile;
@@ -350,14 +401,95 @@ void ConnectionController::connectWithConfig(const QString &regionId, const QStr
 }
 
 void ConnectionController::closeConnection() {
+    const bool isNothingStarted = m_isAutoReconnecting || m_state == Vpn::ConnectionState::Preparing;
+    stopAutoReconnect();
     ++m_connectionAttemptId;
     m_reconnectPending = false;
     m_cachedCandidates.clear();
+    // "Connected" may be on its way already, it must not start auto reconnect again
+    clearPendingConfig();
     emit disconnectFromVpn();
+    // the VPN is off already, nobody else will report that
+    if (isNothingStarted)
+        emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Disconnected);
+}
+
+void ConnectionController::clearPendingConfig() {
+    m_pendingUrl.clear();
+    m_pendingServerId.clear();
+    m_pendingRoutingProfileRef.reset();
+    m_pendingAppliedProfile.reset();
+    m_pendingInlineFallback = false;
+}
+
+bool ConnectionController::isAutoReconnecting() const { return m_isAutoReconnecting; }
+
+void ConnectionController::stopAutoReconnect() {
+    m_autoReconnectTimer.stop();
+    m_connectingTimer.stop();
+    m_isAutoReconnecting = false;
+    m_autoReconnectAttempts = 0;
+    m_activeConfig.reset();
+}
+
+bool ConnectionController::isUnexpectedStop(Vpn::ConnectionState state) const {
+#ifdef AMNEZIA_DESKTOP
+    // the config is forgotten when the user turns the VPN off
+    return m_activeConfig && !m_reconnectPending && m_settings->isAutoReconnect() &&
+            (state == Vpn::ConnectionState::Disconnected || state == Vpn::ConnectionState::Error ||
+             state == Vpn::ConnectionState::Unknown);
+#else
+    Q_UNUSED(state);
+    return false;
+#endif
+}
+
+void ConnectionController::scheduleAutoReconnect() {
+    // a failure may be reported by several signals
+    if (m_autoReconnectTimer.isActive())
+        return;
+
+    if (m_connectedTimer.isValid() && m_connectedTimer.elapsed() > STABLE_CONNECTION_MS)
+        m_autoReconnectAttempts = 0;
+    m_connectedTimer.invalidate();
+    m_connectingTimer.stop();
+    m_isAutoReconnecting = true;
+
+    const int delay = std::min(MAX_RECONNECT_DELAY_MS, FIRST_RECONNECT_DELAY_MS << std::min(m_autoReconnectAttempts, 5));
+    ++m_autoReconnectAttempts;
+    qWarning() << "Auto reconnect: the VPN has stopped by itself, state" << m_state << "error" << getLastConnectionError()
+               << ", attempt" << m_autoReconnectAttempts << "in" << delay << "ms";
+    m_autoReconnectTimer.start(delay);
+
+    // after everybody has got the state that is being handled now
+    QTimer::singleShot(0, this, [this]() {
+        if (m_isAutoReconnecting && m_autoReconnectTimer.isActive())
+            emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Reconnecting);
+    });
+}
+
+void ConnectionController::autoReconnect() {
+    if (!m_activeConfig)
+        return;
+
+    // The same server at once, without the API: it may be out of reach while the VPN is down. If that doesn't help, the
+    // usual way: the API picks a server, saved ones are tried without it
+    if (m_autoReconnectAttempts > SAME_SERVER_ATTEMPTS) {
+        startConnection();
+        return;
+    }
+    ++m_connectionAttemptId;
+    m_cachedCandidates.clear();
+    m_serversModel->clearServers();
+    const ActiveConfig config = *m_activeConfig;
+    connectWithConfig(config.regionId, config.cacheUrl, config.connectUrl, config.serverId, config.routingProfileRef,
+                      config.appliedProfile, config.inlineFallback);
 }
 
 void ConnectionController::reconnect() {
-    if (isConnected() || isConnectionInProgress()) {
+    if (m_isAutoReconnecting && (m_autoReconnectTimer.isActive() || m_state == Vpn::ConnectionState::Preparing)) {
+        openConnection(); // between the attempts there is no connection to wait for
+    } else if (isConnected() || isConnectionInProgress()) {
         ++m_connectionAttemptId;
         m_reconnectPending = true;
         m_cachedCandidates.clear();
@@ -370,25 +502,32 @@ void ConnectionController::reconnect() {
 ErrorCode ConnectionController::getLastConnectionError() { return m_vpnConnection->lastError(); }
 
 void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, bool getLastError) {
+    // iOS reports "Disconnected" for every saved configuration at the start, and a reset kills the requests in flight
+    if (state != m_state && (state == Vpn::ConnectionState::Connected || state == Vpn::ConnectionState::Disconnected))
+        amnApp->resetNetworkConnections();
     m_state = state;
 
     m_isConnected = false;
     m_connectionStateText = tr("Connecting...");
     switch (state) {
         case Vpn::ConnectionState::Connected: {
-            amnApp->resetNetworkConnections();
             // the config worked: remember it for connecting without the API
             if (!m_pendingUrl.isEmpty()) {
+                m_activeConfig = ActiveConfig { m_pendingRegionId, m_pendingUrl, m_pendingConnectUrl, m_pendingServerId,
+                                                m_pendingRoutingProfileRef, m_pendingAppliedProfile,
+                                                m_pendingInlineFallback };
                 m_authController->configCache().rememberServer(m_pendingRegionId, m_pendingUrl, m_pendingServerId,
                                                                m_pendingRoutingProfileRef);
                 qInfo() << "Saved config of" << ConfigCache::hostOf(m_pendingUrl) << "for region" << m_pendingRegionId;
-                m_pendingUrl.clear();
-                m_pendingServerId.clear();
-                m_pendingRoutingProfileRef.reset();
-                m_pendingAppliedProfile.reset();
-                m_pendingInlineFallback = false;
+                clearPendingConfig();
             }
             m_cachedCandidates.clear();
+            if (m_isAutoReconnecting)
+                qInfo() << "Auto reconnect: the VPN is back";
+            m_isAutoReconnecting = false;
+            m_autoReconnectTimer.stop();
+            m_connectingTimer.stop();
+            m_connectedTimer.start();
             m_isConnectionInProgress = false;
             m_isConnected = true;
             m_connectionStateText = tr("Connected");
@@ -396,6 +535,8 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
         }
         case Vpn::ConnectionState::Connecting: {
             m_isConnectionInProgress = true;
+            if (m_isAutoReconnecting)
+                m_connectingTimer.start();
             break;
         }
         case Vpn::ConnectionState::Reconnecting: {
@@ -404,12 +545,15 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             break;
         }
         case Vpn::ConnectionState::Disconnected: {
-            amnApp->resetNetworkConnections();
             m_isConnectionInProgress = false;
             m_connectionStateText = tr("Connect");
             if (m_reconnectPending) {
                 m_reconnectPending = false;
                 QTimer::singleShot(0, this, &ConnectionController::openConnection);
+            } else if (isUnexpectedStop(state)) {
+                scheduleAutoReconnect();
+            } else {
+                emit connectionAbandoned();
             }
             break;
         }
@@ -429,20 +573,32 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             m_connectionStateText = tr("Connect");
             // a saved server of the region failed: try the next saved one before reporting
             if (!m_cachedCandidates.isEmpty()) {
-                QTimer::singleShot(0, this, [this]() {
+                m_autoReconnectTimer.stop(); // the same failure may have started it
+                QTimer::singleShot(0, this, [this, attemptId = m_connectionAttemptId]() {
+                    if (attemptId != m_connectionAttemptId)
+                        return;
                     emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Preparing);
                     connectNextCachedServer();
                 });
                 break;
             }
+            if (isUnexpectedStop(state)) {
+                scheduleAutoReconnect();
+                break;
+            }
             if (getLastError)
                 emit connectionErrorOccurred(getLastConnectionError());
+            emit connectionAbandoned();
             break;
         }
         case Vpn::ConnectionState::Unknown: {
             m_reconnectPending = false;
             m_isConnectionInProgress = false;
             m_connectionStateText = tr("Connect");
+            if (isUnexpectedStop(state)) {
+                scheduleAutoReconnect();
+                break;
+            }
             if (getLastError)
                 emit connectionErrorOccurred(getLastConnectionError());
             break;
@@ -473,11 +629,6 @@ QString ConnectionController::connectionStateText() const { return m_connectionS
 void ConnectionController::toggleConnection() {
     qInfo() << "Connect button pressed in state" << m_state << "in progress" << m_isConnectionInProgress << "offline mode"
             << m_authController->isOfflineMode();
-    if (m_state == Vpn::ConnectionState::Preparing) {
-        emit preparingConfig();
-        return;
-    }
-
     if (isConnectionInProgress()) {
         closeConnection();
     } else if (isConnected()) {
@@ -534,7 +685,10 @@ void ConnectionController::continueConnection() {
 
     QJsonObject containerConfig = m_containersModel->getContainerConfig(container);
     ServerCredentials credentials = m_serversModel->getServerCredentials(serverIndex);
+    const quint64 attemptId = m_connectionAttemptId;
     ErrorCode errorCode = updateProtocolConfig(container, credentials, containerConfig, serverController);
+    if (attemptId != m_connectionAttemptId)
+        return; // it runs an event loop, and the user has cancelled this attempt meanwhile
     if (errorCode != ErrorCode::NoError) {
         emit connectionErrorOccurred(errorCode);
         return;

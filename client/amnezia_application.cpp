@@ -66,9 +66,10 @@ AmneziaApplication::~AmneziaApplication() {
 }
 
 void AmneziaApplication::resetNetworkConnections() {
-    // connections opened before the VPN went up or down use the old route and stall; drop the idle ones,
-    // requests in flight finish on their own (deleting the manager used to kill them silently)
+    // Connections opened before the VPN went up or down use the old route and stall, so drop them.
+    // Requests in flight get no answer after this and end with their timeout: whoever needs one has to ask again.
     m_nam->clearConnectionCache();
+    m_authController->onConnectionsReset();
 }
 
 void AmneziaApplication::init() {
@@ -453,18 +454,29 @@ void AmneziaApplication::initControllers() {
 
     connect(m_connectionController.get(), qOverload<const QString &>(&ConnectionController::connectionErrorOccurred),
             this, [this](const QString &errorMessage) {
-                emit m_pageController->showErrorMessage(errorMessage);
+                if (m_connectionController->isAutoReconnecting())
+                    qWarning() << "Auto reconnect:" << errorMessage;
+                else
+                    emit m_pageController->showErrorMessage(errorMessage);
                 emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Disconnected);
             });
 
     connect(m_connectionController.get(), qOverload<ErrorCode>(&ConnectionController::connectionErrorOccurred), this,
             [this](ErrorCode errorCode) {
-                emit m_pageController->showErrorMessage(errorCode);
+                if (m_connectionController->isAutoReconnecting())
+                    qWarning() << "Auto reconnect: error" << errorCode;
+                else
+                    emit m_pageController->showErrorMessage(errorCode);
                 emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Disconnected);
             });
 
     connect(m_connectionController.get(), &ConnectionController::connectionNoticeOccurred, this,
-            [this](const QString &message) { emit m_pageController->showNotificationMessage(message); });
+            [this](const QString &message) {
+                if (m_connectionController->isAutoReconnecting())
+                    qInfo() << "Auto reconnect:" << message;
+                else
+                    emit m_pageController->showNotificationMessage(message);
+            });
 
     connect(m_connectionController.get(), &ConnectionController::splitTunnelingFailed, this,
             [this]() { emit m_pageController->showSplitTunnelingFailed(); });

@@ -42,7 +42,9 @@ public:
     QVariantMap pings() const { return m_pings; }
     QVariantMap regionPings() const { return m_regionPings; }
     bool isMeasuring() const { return m_batchId != 0; }
-    bool canMeasure() const { return !m_isVpnActive && !m_servers.isEmpty(); }
+    bool canMeasure() const {
+        return !m_isVpnActive && (!m_servers.isEmpty() || m_authController->isServerListMissing());
+    }
     bool isBehindOtherVpn() const { return m_isBehindOtherVpn; }
 
 public slots:

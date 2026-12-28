@@ -67,6 +67,8 @@ void ServerPingController::setWatched(bool isWatched) {
     if (m_isWatched)
         qInfo() << "Server list opened:" << m_servers.size() << "servers, VPN active:" << m_isVpnActive;
     emit stateChanged();
+    if (m_isWatched && m_authController->isServerListMissing())
+        m_authController->loadMissingServerList();
     refreshIfStale();
 }
 
@@ -116,6 +118,11 @@ void ServerPingController::refreshIfStale() {
 void ServerPingController::refresh() {
     if (!canMeasure() || isMeasuring())
         return;
+    if (m_servers.isEmpty()) {
+        // measured once the list arrives, see onServersUpdated()
+        m_authController->loadMissingServerList();
+        return;
+    }
 
     QList<ServerInfo> targets;
     for (const ServerInfo &server : std::as_const(m_servers)) {

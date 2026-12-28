@@ -67,6 +67,9 @@ private:
     void store(const QJsonObject &cache);
 
     std::shared_ptr<Settings> m_settings;
+    // The exclusions make it big, and one connection reads it many times
+    mutable QByteArray m_parsedData;
+    mutable QJsonObject m_parsed;
 };
 
 #endif // CONFIGCACHE_H

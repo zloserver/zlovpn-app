@@ -46,11 +46,12 @@ VpnConnection::VpnConnection(std::shared_ptr<Settings> settings, QObject *parent
     connect(IosController::Instance(), &IosController::connectionStateChanged, this,
             &VpnConnection::onConnectionStateChanged);
     connect(IosController::Instance(), &IosController::bytesChanged, this, &VpnConnection::onBytesChanged);
-
+    IosController::Instance()->setAutoReconnect(m_settings->isAutoReconnect(), m_settings->isAlwaysOn());
 #endif
 #ifdef AMNEZIA_DESKTOP
     connect(IpcClientEvents::Instance(), &IpcClientEvents::splitTunnelingFailed, this,
             [this]() { emit splitTunnelingFailed(); });
+    connect(IpcClientEvents::Instance(), &IpcClientEvents::serviceLost, this, &VpnConnection::onServiceLost);
 #endif
 }
 
@@ -247,6 +248,10 @@ ErrorCode VpnConnection::lastError() const {
     return ErrorCode::AndroidError;
 #endif
 
+    if (m_connectError != ErrorCode::NoError) {
+        return m_connectError;
+    }
+
     if (!m_vpnProtocol.data()) {
         return ErrorCode::InternalError;
     }
@@ -260,33 +265,46 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
                         .arg(serverIndex)
                         .arg(ContainerProps::containerToString(container))
              << m_settings->routeMode();
+    m_connectError = ErrorCode::NoError;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    // Without a network there is neither the address of the server nor the way to it
+    if (!NetworkUtilities::getDefaultRoute().isValid()) {
+        qWarning() << "There is no network to connect through";
+        m_connectError = ErrorCode::NoNetworkError;
+        emit connectionStateChanged(Vpn::ConnectionState::Error);
+        return;
+    }
+#endif
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
-    if (!IpcClient::Reinitialize(this)) {
+    bool isServiceReady = IpcClient::Reinitialize(this) != nullptr;
+    if (!isServiceReady) {
 #ifdef Q_OS_MACOS
         // the service quits when its launcher is restarted, ask the launcher for a new one
         qWarning() << "VPN service is not reachable, asking the launcher to start it";
         if (FirstSetupController::startService()) {
-            for (int attempt = 0; attempt < 5 && !IpcClient::Reinitialize(this); attempt++) {
-                QThread::msleep(500);
+            for (int attempt = 0; attempt < 5 && !isServiceReady; attempt++) {
+                isServiceReady = IpcClient::Reinitialize(this) != nullptr;
+                if (!isServiceReady)
+                    QThread::msleep(500);
             }
         }
 #endif
     }
 #endif
 
-    m_remoteAddress = NetworkUtilities::getIPAddress(credentials.hostName);
     emit connectionStateChanged(Vpn::ConnectionState::Connecting);
 
     m_vpnConfiguration = vpnConfiguration;
 
 #ifdef AMNEZIA_DESKTOP
-    if (m_vpnProtocol) {
-        // all of its signals: Disconnected of the old connection would be taken for the new one's
-        disconnect(m_vpnProtocol.data(), nullptr, this, nullptr);
-        m_vpnProtocol->stop();
-        setLocalDomainsResolver(false);
-        m_vpnProtocol.reset();
+    dropProtocol();
+    if (isServiceReady) {
+        // the kill switch of the old connection doesn't let the lookup below through
+        QRemoteObjectPendingReply<bool> reply = IpcClient::Interface()->disableKillSwitch();
+        reply.waitForFinished(5000);
     }
+    // Only for the routes, which mobile platforms don't have. The lookup blocks this thread while there is no network
+    m_remoteAddress = NetworkUtilities::getIPAddress(credentials.hostName);
     appendKillSwitchConfig();
 #endif
 
@@ -311,6 +329,18 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
 #endif
 
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    if (!isServiceReady) {
+        qCritical() << "No connection to the VPN service";
+        m_connectError = ErrorCode::AmneziaServiceConnectionFailed;
+        emit connectionStateChanged(Vpn::ConnectionState::Error);
+        return;
+    }
+    if (m_remoteAddress.isEmpty()) {
+        qWarning() << "The address of the server is unknown";
+        m_connectError = ErrorCode::NoNetworkError;
+        emit connectionStateChanged(Vpn::ConnectionState::Error);
+        return;
+    }
     m_vpnProtocol.reset(VpnProtocol::factory(container, m_vpnConfiguration));
     if (!m_vpnProtocol) {
         emit connectionStateChanged(Vpn::ConnectionState::Error);
@@ -325,7 +355,10 @@ void VpnConnection::connectToVpn(int serverIndex, const ServerCredentials &crede
 #elif defined Q_OS_IOS
     Proto proto = ContainerProps::defaultProtocol(container);
     IosController::Instance()->connectVpn(proto, m_vpnConfiguration);
-    connect(&m_checkTimer, &QTimer::timeout, IosController::Instance(), &IosController::checkStatus);
+    // counters, Xray has none
+    if (proto != Proto::Xray && proto != Proto::SSXray)
+        connect(&m_checkTimer, &QTimer::timeout, IosController::Instance(), &IosController::checkStatus,
+                Qt::UniqueConnection);
     return;
 #endif
 
@@ -578,6 +611,38 @@ AndroidVpnProtocol *VpnConnection::createDefaultAndroidVpnProtocol() {
 QString VpnConnection::bytesPerSecToText(quint64 bytes) {
     double mbps = bytes * 8 / 1e6;
     return QString("%1 %2").arg(QString::number(mbps, 'f', 2)).arg(tr("Mbps")); // Mbit/s
+}
+
+// The service has crashed or was restarted, and the tunnel is gone with it. Nobody else tells about this: the protocol
+// only waits for signals of the service
+void VpnConnection::onServiceLost() {
+    if (!m_vpnProtocol || m_vpnProtocol->isDisconnected())
+        return;
+    qCritical() << "The connection to the VPN service is lost";
+    dropProtocol();
+    emit connectionStateChanged(Vpn::ConnectionState::Disconnected);
+}
+
+// The VPN has stopped by itself and stays off. What is left of it, the kill switch first of all, must not keep the
+// computer without a network
+void VpnConnection::releaseStoppedConnection() {
+#ifdef AMNEZIA_DESKTOP
+    const Vpn::ConnectionState state = connectionState();
+    if (state == Vpn::ConnectionState::Disconnected || state == Vpn::ConnectionState::Error)
+        dropProtocol();
+#endif
+}
+
+void VpnConnection::dropProtocol() {
+#ifdef AMNEZIA_DESKTOP
+    if (!m_vpnProtocol)
+        return;
+    // all of its signals: Disconnected of the old connection would be taken for the new one's
+    disconnect(m_vpnProtocol.data(), nullptr, this, nullptr);
+    m_vpnProtocol->stop();
+    setLocalDomainsResolver(false);
+    m_vpnProtocol.reset();
+#endif
 }
 
 void VpnConnection::disconnectFromVpn() {

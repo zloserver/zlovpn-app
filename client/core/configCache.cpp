@@ -20,10 +20,14 @@ namespace {
 ConfigCache::ConfigCache(std::shared_ptr<Settings> settings) : m_settings(settings) {}
 
 QJsonObject ConfigCache::load() const {
-    QJsonObject cache = QJsonDocument::fromJson(m_settings->getConfigCache()).object();
-    if (cache.value("version").toInt() != CACHE_VERSION)
-        return {};
-    return cache;
+    const QByteArray data = m_settings->getConfigCache();
+    if (data != m_parsedData) {
+        m_parsed = QJsonDocument::fromJson(data).object();
+        if (m_parsed.value("version").toInt() != CACHE_VERSION)
+            m_parsed = {};
+        m_parsedData = data;
+    }
+    return m_parsed;
 }
 
 void ConfigCache::store(const QJsonObject &cache) {

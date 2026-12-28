@@ -12,6 +12,7 @@
 
 #ifdef Q_OS_IOS
     #include <AmneziaVPN-Swift.h>
+    #include "platforms/ios/ios_controller.h"
 #endif
 
 SettingsController::SettingsController(const QSharedPointer<ServersModel> &serversModel,
@@ -186,6 +187,32 @@ bool SettingsController::isAutoConnectEnabled()
 void SettingsController::toggleAutoConnect(bool enable)
 {
     m_settings->setAutoConnect(enable);
+}
+
+bool SettingsController::isAutoReconnectEnabled()
+{
+    return m_settings->isAutoReconnect();
+}
+
+void SettingsController::toggleAutoReconnect(bool enable)
+{
+    m_settings->setAutoReconnect(enable);
+#ifdef Q_OS_IOS
+    IosController::Instance()->setAutoReconnect(enable, m_settings->isAlwaysOn());
+#endif
+}
+
+bool SettingsController::isAlwaysOnEnabled()
+{
+    return m_settings->isAlwaysOn();
+}
+
+void SettingsController::toggleAlwaysOn(bool enable)
+{
+    m_settings->setAlwaysOn(enable);
+#ifdef Q_OS_IOS
+    IosController::Instance()->setAutoReconnect(m_settings->isAutoReconnect(), enable);
+#endif
 }
 
 bool SettingsController::isAutoStartEnabled()

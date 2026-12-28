@@ -19,6 +19,8 @@ public:
 
 signals:
     void splitTunnelingFailed();
+    // the service has quit or crashed
+    void serviceLost();
 
 private:
     static IpcClientEvents *m_instance;

@@ -209,9 +209,8 @@ ErrorCode XrayProtocol::start() {
     }
     m_logTraffic = m_xrayDirect && XrayTrafficLog::isEnabled(m_xrayConfig);
 
-    if (Utils::processIsRunning(Utils::executable(xrayPath, true))) {
-        Utils::killProcessByName(Utils::executable(xrayPath, true));
-    }
+    // left by a crashed app: it holds the port
+    Utils::killProcessByName(xrayPath);
 
     m_xrayProcess.setProcessChannelMode(QProcess::MergedChannels);
 
@@ -291,6 +290,9 @@ ErrorCode XrayProtocol::launchXray() {
     if (!m_xrayProcess.waitForStarted()) {
         qWarning() << "Failed to start Xray:" << xrayPath << m_xrayProcess.error() << m_xrayProcess.errorString();
     }
+#ifdef Q_OS_WIN
+    Utils::endWithThisProcess(m_xrayProcess.processId());
+#endif
 
     return m_xrayProcess.state() == QProcess::ProcessState::Running ? ErrorCode::NoError : ErrorCode::XrayExecutableMissing;
 }
@@ -443,7 +445,10 @@ ErrorCode XrayProtocol::startTun2Sock() {
 #endif
 
     connect(m_t2sProcess.data(), &IpcProcessTun2SocksReplica::stateChanged, this,
-            [&](QProcess::ProcessState newState) { qDebug() << "PrivilegedProcess stateChanged" << newState; });
+            [this](QProcess::ProcessState newState) {
+                qDebug() << "PrivilegedProcess stateChanged" << newState;
+                m_tun2SocksStarted = m_tun2SocksStarted || newState == QProcess::Starting;
+            });
 
     connect(m_t2sProcess.data(), &IpcProcessTun2SocksReplica::setConnectionState, this, [&](int vpnState) {
         qDebug() << "PrivilegedProcess setConnectionState " << vpnState;
@@ -521,7 +526,8 @@ ErrorCode XrayProtocol::startTun2Sock() {
             }
         }
 #else
-        if (vpnState == Vpn::ConnectionState::Disconnected) {
+        // before the start it's about tun2socks of the previous connection
+        if (vpnState == Vpn::ConnectionState::Disconnected && m_tun2SocksStarted) {
             m_established = false;
             m_tunnelUp = false;
             m_networkTimer.stop();
@@ -546,8 +552,11 @@ void XrayProtocol::stop() {
     m_trafficLog.report();
 
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
-    IpcClient::Interface()->disableKillSwitch();
-    IpcClient::Interface()->StartRoutingIpv6();
+    // the service may be gone, that is one of the reasons to stop
+    if (IpcClient::Interface()) {
+        IpcClient::Interface()->disableKillSwitch();
+        IpcClient::Interface()->StartRoutingIpv6();
+    }
 #endif
     qDebug() << "XrayProtocol::stop()";
     if (m_xrayProcess.state() == QProcess::NotRunning) {
@@ -555,8 +564,10 @@ void XrayProtocol::stop() {
         setConnectionState(Vpn::ConnectionState::Disconnected);
     }
     m_xrayProcess.terminate();
-    if (m_t2sProcess) {
-        m_t2sProcess->stop();
+    // Not m_t2sProcess: it belongs to the previous connection to the service, and this has to arrive before the start of
+    // the next tunnel, which goes through the current one
+    if (const auto tun2Socks = IpcClient::InterfaceTun2Socks()) {
+        tun2Socks->stop();
     }
 
 #ifdef Q_OS_WIN

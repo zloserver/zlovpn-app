@@ -83,7 +83,12 @@ bool IpcClient::init(IpcClient *instance) {
     });
 
     connect(Instance()->m_localSocket, &QLocalSocket::disconnected,
-            [instance]() { instance->m_isSocketConnected = false; });
+            [instance]() {
+                instance->m_isSocketConnected = false;
+                // the previous client is disconnected on purpose, see Reinitialize()
+                if (instance == m_instance)
+                    emit IpcClientEvents::Instance()->serviceLost();
+            });
 
     Instance()->m_localSocket->connectToServer(amnezia::getIpcServiceUrl());
     Instance()->m_localSocket->waitForConnected();

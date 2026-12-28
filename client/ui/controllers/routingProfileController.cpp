@@ -2,6 +2,14 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QTimer>
+
+#include <utility>
+
+namespace {
+    // how long to wait for a new version of the exclusions when the previous one is saved
+    constexpr int SAVED_PROFILE_TIMEOUT_MS = 5000;
+}
 
 RoutingProfileController::RoutingProfileController(const QSharedPointer<AuthController> &authController,
                                                    const QSharedPointer<RegionsModel> &regionsModel,
@@ -27,6 +35,7 @@ RoutingProfileController::RoutingProfileController(const QSharedPointer<AuthCont
             m_appliedActive = false;
             m_appliedProfileId.clear();
             m_appliedRulesCount = 0;
+            m_settings->setLastAppliedRouting({});
             m_currentRef.reset();
             m_loadedProfile.reset();
             m_isLoading = false;
@@ -256,7 +265,9 @@ void RoutingProfileController::resolveProfile(const RoutingProfileRef &ref, Fetc
     const QString fetchKey = QStringLiteral("%1#%2").arg(ref.id).arg(ref.version);
     auto it = m_inFlight.find(fetchKey);
     if (it != m_inFlight.end()) {
-        if (callback)
+        if (callback && it->isSlow && fallbackCached)
+            callback(fallbackCached, std::nullopt, true);
+        else if (callback)
             it->callbacks.append(std::move(callback));
         return;
     }
@@ -359,6 +370,22 @@ void RoutingProfileController::resolveProfile(const RoutingProfileRef &ref, Fetc
             });
 
     m_authController->fetchRoutingProfile(ref.id, request, ifNoneMatch);
+
+    // The user waits for the VPN. The download goes on and the new list is saved for the next time. The timer goes away
+    // together with the answered request
+    if (fallbackCached) {
+        QTimer::singleShot(SAVED_PROFILE_TIMEOUT_MS, request, [this, ref, fetchKey, fallbackCached]() {
+            const auto fetch = m_inFlight.find(fetchKey);
+            if (fetch == m_inFlight.end())
+                return;
+            fetch->isSlow = true;
+            qInfo() << "Routing profile" << ref.id << "is slow to load, using the saved version"
+                    << fallbackCached->version;
+            const auto callbacks = std::exchange(fetch->callbacks, {});
+            for (const auto &callback : callbacks)
+                callback(fallbackCached, std::nullopt, true);
+        });
+    }
 }
 
 void RoutingProfileController::prefetchProfile(const RoutingProfileRef &ref) {
@@ -405,7 +432,26 @@ void RoutingProfileController::onConnectionStarting(const std::optional<RoutingP
         m_appliedRulesCount = 0;
     }
 
+    QJsonObject applied { { "active", m_appliedActive }, { "profileId", m_appliedProfileId }, { "rules", m_appliedRulesCount } };
+    if (serverProfileRef)
+        applied["server"] = serverProfileRef->toJson();
+    m_settings->setLastAppliedRouting(applied);
+
     syncCurrentProfile(false);
+}
+
+// The connection was started before the app was opened, or the system has brought it back: the config is the same
+void RoutingProfileController::restoreConnectionContext() {
+    const QJsonObject applied = m_settings->lastAppliedRouting();
+    if (applied.isEmpty())
+        return;
+
+    m_hasActiveConnectionContext = true;
+    m_appliedActive = applied.value("active").toBool();
+    m_appliedProfileId = applied.value("profileId").toString();
+    m_appliedRulesCount = applied.value("rules").toInt();
+    if (applied.contains("server"))
+        m_activeServerProfileRef = RoutingProfileRef::fromJson(applied.value("server").toObject());
 }
 
 void RoutingProfileController::onProviderRoutingUnavailable() {
@@ -425,6 +471,8 @@ void RoutingProfileController::onConnectionStateChanged(Vpn::ConnectionState sta
         m_appliedActive = false;
         m_appliedProfileId.clear();
         m_appliedRulesCount = 0;
+    } else if (state == Vpn::ConnectionState::Connected && !m_hasActiveConnectionContext) {
+        restoreConnectionContext();
     }
     syncCurrentProfile(false);
 }

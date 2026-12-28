@@ -2,9 +2,12 @@
 #define AUTHCONTROLLER_H
 
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QObject>
+#include <QPointer>
 #include <QSharedPointer>
 #include <QMutex>
+#include <QTimer>
 #include <optional>
 #include "core/configCache.h"
 #include "core/routingProfile.h"
@@ -129,6 +132,12 @@ public:
     const QList<RegionInfo> &getRegions() const { return m_regions; }
     // empty until loaded, and for accounts without paid time
     const QList<ServerInfo> &getServers() const { return m_servers; }
+    // the server list could not be loaded yet
+    bool isServerListMissing() const { return !m_token.isEmpty() && !m_offlineMode && !m_isServerListKnown; }
+    // asks for the server list again, unless that is already being done
+    void loadMissingServerList();
+    // requests in flight are lost
+    void onConnectionsReset();
     ConfigCache &configCache() { return m_configCache; }
 
 public slots:
@@ -137,6 +146,8 @@ public slots:
     QString getToken();
     void setToken(const QString &token);
     void setUnauthenticated();
+    void onUnauthorized(const QNetworkReply &reply);
+    QByteArray authorizationHeader() const;
 
     void refreshToken();
     void login(const QString &login, const QString &password);
@@ -213,6 +224,11 @@ private:
     // after the API check: use the stored token, refreshing it if it is getting old
     void startSession();
     void refreshServerList();
+    // the API check or the server list got no answer: ask again later, more and more rarely
+    void scheduleRetry();
+    void retry();
+    void onVpnStateChanged(Vpn::ConnectionState state);
+    void loadAccount();
     void setServers(const QList<ServerInfo> &servers);
     void leaveOfflineMode();
 
@@ -235,6 +251,13 @@ private:
     QList<RegionInfo> m_regions{};
     QList<ServerInfo> m_servers{};
     bool m_isServerListLoading{};
+    bool m_isServerListKnown{};
+    bool m_isApiChecked{};
+    QPointer<QNetworkReply> m_apiCheckReply;
+    QPointer<QNetworkReply> m_serverListReply;
+    QTimer m_retryTimer;
+    int m_retryCount{};
+    Vpn::ConnectionState m_vpnState{Vpn::ConnectionState::Disconnected};
     // an answer asked for before a logout must not reach the next account
     quint64 m_sessionId{};
     QString m_spike{};

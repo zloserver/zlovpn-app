@@ -47,6 +47,7 @@ namespace amnezia
         InternalError = 101,
         NotImplementedError = 102,
         AmneziaServiceNotRunning = 103,
+        NoNetworkError = 104,
 
         // Server errors
         ServerCheckFailed = 200,

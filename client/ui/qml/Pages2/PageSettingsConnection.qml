@@ -29,7 +29,7 @@ PageType {
         anchors.right: parent.right
         anchors.topMargin: 20
 
-        KeyNavigation.tab: dnsServersButton.rightButton
+        KeyNavigation.tab: switcherAutoReconnect.visible ? switcherAutoReconnect : dnsServersButton.rightButton
     }
 
     FlickableType {
@@ -51,6 +51,49 @@ PageType {
                 Layout.rightMargin: 16
 
                 headerText: qsTr("Connection")
+            }
+
+            SwitcherType {
+                id: switcherAutoReconnect
+                // Android has its own "Always-on VPN"
+                visible: Qt.platform.os !== "android"
+
+                Layout.fillWidth: true
+                Layout.margins: 16
+
+                text: qsTr("Auto reconnect")
+                descriptionText: qsTr("The VPN comes back by itself if the connection drops")
+
+                KeyNavigation.tab: switcherAlwaysOn.visible ? switcherAlwaysOn : dnsServersButton.rightButton
+                parentFlickable: fl
+
+                checked: SettingsController.isAutoReconnectEnabled()
+                onCheckedChanged: {
+                    if (checked !== SettingsController.isAutoReconnectEnabled()) {
+                        SettingsController.toggleAutoReconnect(checked)
+                    }
+                }
+            }
+
+            SwitcherType {
+                id: switcherAlwaysOn
+                visible: Qt.platform.os === "ios" && switcherAutoReconnect.checked
+
+                Layout.fillWidth: true
+                Layout.margins: 16
+
+                text: qsTr("Also with the app closed")
+                descriptionText: qsTr("The iPhone brings the VPN back even if the app is closed. Only the app can turn it off then: turned off in the iPhone settings, it comes back")
+
+                KeyNavigation.tab: dnsServersButton.rightButton
+                parentFlickable: fl
+
+                checked: SettingsController.isAlwaysOnEnabled()
+                onCheckedChanged: {
+                    if (checked !== SettingsController.isAlwaysOnEnabled()) {
+                        SettingsController.toggleAlwaysOn(checked)
+                    }
+                }
             }
 
             DividerType {}

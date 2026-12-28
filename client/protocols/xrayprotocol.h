@@ -80,6 +80,7 @@ private:
     // The tunnel has been up. From now on a failed Xray or tun2socks is restarted, with the kill switch on all along
     bool m_established = false;
     bool m_tunnelUp = false;
+    bool m_tun2SocksStarted = false;
     bool m_stopped = false;
     bool m_stoppingXray = false;
     int m_xrayRestarts = 0;
