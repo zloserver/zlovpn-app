@@ -470,28 +470,6 @@ jobs:
           dir: ${{ runner.temp }}
           extra: "--base ${{ env.QT_MIRROR }}"
 
-      - name: "Install android_x86_64 Qt"
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: "linux"
-          target: "android"
-          arch: "android_x86_64"
-          modules: ${{ env.QT_MODULES }}
-          dir: ${{ runner.temp }}
-          extra: "--base ${{ env.QT_MIRROR }}"
-
-      - name: "Install android_x86 Qt"
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: "linux"
-          target: "android"
-          arch: "android_x86"
-          modules: ${{ env.QT_MODULES }}
-          dir: ${{ runner.temp }}
-          extra: "--base ${{ env.QT_MIRROR }}"
-
       - name: "Install android_armv7 Qt"
         uses: jurplel/install-qt-action@v4
         with:
@@ -517,10 +495,16 @@ jobs:
       - name: "Grant execute permission for qt-cmake"
         shell: bash
         run: |
-          chmod +x ${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/android_x86_64/bin/qt-cmake
+          chmod +x ${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/android_arm64_v8a/bin/qt-cmake
+
+      - name: "Setup Ninja"
+        shell: bash
+        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
 
       - name: "Setup ccache"
         uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android
 
       - name: "Setup Java"
         uses: actions/setup-java@v4
@@ -544,29 +528,21 @@ jobs:
 
       - name: "Build project"
         env:
+          # Make builds in one thread by default, Ninja takes all the cores
+          CMAKE_GENERATOR: Ninja
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          # the NDK is unpacked anew every time, its modification time says nothing
+          CCACHE_COMPILERCHECK: "%compiler% --version"
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
           QT_HOST_PATH: ${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/gcc_64
           ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android.keystore
           ANDROID_KEYSTORE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEYSTORE_KEY_ALIAS }}
           ANDROID_KEYSTORE_KEY_PASS: ${{ secrets.ANDROID_RELEASE_KEYSTORE_KEY_PASS }}
         shell: bash
-        run: ./deploy/build_android.sh --aab --apk all --build-platform ${{ env.ANDROID_BUILD_PLATFORM }}
-
-      - name: "Upload x86_64 apk"
-        uses: actions/upload-artifact@v4
-        with:
-          name: ZloVPN_Android_x86_64
-          path: deploy/build/ZloVPN-x86_64-release.apk
-          compression-level: 0
-          retention-days: 7
-
-      - name: "Upload x86 apk"
-        uses: actions/upload-artifact@v4
-        with:
-          name: ZloVPN_Android_x86
-          path: deploy/build/ZloVPN-x86-release.apk
-          compression-level: 0
-          retention-days: 7
+        run: |
+          ./deploy/build_android.sh --aab --apk "arm64-v8a;armeabi-v7a" --build-platform ${{ env.ANDROID_BUILD_PLATFORM }}
+          ccache --show-stats
 
       - name: "Upload arm64-v8a apk"
         uses: actions/upload-artifact@v4

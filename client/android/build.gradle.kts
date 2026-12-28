@@ -31,6 +31,9 @@ android {
     packaging {
         // compress .so binary libraries
         jniLibs.useLegacyPackaging = true
+        // .aar libraries bring all ABIs. In a bundle, an ABI without the app's own libraries would crash at start
+        jniLibs.excludes += (setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") - qtTargetAbiList.split(',').toSet())
+            .map { "lib/$it/**" }
     }
 
     defaultConfig {

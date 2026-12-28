@@ -12,7 +12,8 @@ Usage:
 Build AmneziaVPN android client.
 
 Artifact types:
- -u, --aab                        Build Android App Bundle (AAB)
+ -u, --aab                        Build Android App Bundle (AAB) with the ABIs of --apk,
+                                  or with all available ABIs without --apk
  -a, --apk (<abi_list> | all)     Build APKs for the specified ABIs or for all available ABIs
                                   Available ABIs: 'x86', 'x86_64', 'armeabi-v7a', 'arm64-v8a'
                                   <abi_list> - list of ABIs delimited by ';'
@@ -72,7 +73,7 @@ echo "Project dir: $PROJECT_DIR"
 echo "Build dir: $BUILD_DIR"
 
 # Determine path to qt bin folder with qt-cmake
-if [[ -v AAB || "$ABIS" = "all" ]]; then
+if [[ ! -v ABIS || "$ABIS" = "all" ]]; then
   qt_bin_dir_suffix="x86_64"
 else
   if [[ $ABIS = *";"* ]]; then
@@ -100,7 +101,7 @@ echo "Using Android NDK in $ANDROID_NDK_ROOT"
 # Run qt-cmake to configure build
 qt_cmake_opts=()
 
-if [[ -v AAB || "$ABIS" = "all" ]]; then
+if [[ ! -v ABIS || "$ABIS" = "all" ]]; then
   qt_cmake_opts+=(-DQT_ANDROID_BUILD_ALL_ABIS=ON)
 else
   qt_cmake_opts+=(-DQT_ANDROID_ABIS="$ABIS")
