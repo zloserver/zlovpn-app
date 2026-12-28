@@ -48,8 +48,10 @@ import com.zloserver.vpn.protocol.ProtocolState.DISCONNECTED
 import com.zloserver.vpn.protocol.ProtocolState.DISCONNECTING
 import com.zloserver.vpn.protocol.ProtocolState.RECONNECTING
 import com.zloserver.vpn.protocol.ProtocolState.UNKNOWN
+import com.zloserver.vpn.protocol.ServerCheckResult
 import com.zloserver.vpn.protocol.VpnException
 import com.zloserver.vpn.protocol.VpnStartException
+import com.zloserver.vpn.protocol.putServerCheck
 import com.zloserver.vpn.protocol.putStatus
 import com.zloserver.vpn.util.LoadLibraryException
 import com.zloserver.vpn.util.Log
@@ -105,6 +107,8 @@ open class AmneziaVpnService : VpnService() {
     private var connectionJob: Job? = null
     private var disconnectionJob: Job? = null
     private var trafficStatsUpdateJob: Job? = null
+    private var serverCheckJob: Job? = null
+    private var serverCheck = ServerCheckResult()
     // private var statisticsSendingJob: Job? = null
     private lateinit var networkState: NetworkState
     private lateinit var trafficStats: TrafficStats
@@ -175,6 +179,7 @@ open class AmneziaVpnService : VpnService() {
                                     putStatus(this@AmneziaVpnService.protocolState.value)
                                 }
                             }
+                            clientMessenger.send { serverCheckMessage() }
                         }
                     }
 
@@ -427,6 +432,21 @@ open class AmneziaVpnService : VpnService() {
         }
     }
 
+    private fun launchServerCheckHandler(protocol: Protocol) {
+        mainScope.launch {
+            serverCheckJob?.cancel()
+            serverCheckJob = mainScope.launch {
+                protocol.serverCheck.collect {
+                    serverCheck = it
+                    clientMessengers.send { serverCheckMessage() }
+                }
+            }
+        }
+    }
+
+    private fun serverCheckMessage(): Message =
+        ServiceEvent.SERVER_CHECKED.packToMessage { putServerCheck(serverCheck) }
+
 /*  @MainThread
     private fun launchSendingStatistics() {
         if (isServiceBound && isConnected) {
@@ -546,6 +566,7 @@ open class AmneziaVpnService : VpnService() {
 
             vpnProto?.protocol?.let { protocol ->
                 protocol.initialize(applicationContext, protocolState, ::onError)
+                launchServerCheckHandler(protocol)
                 if (isAutomatic) {
                     startVpnWithRetries(protocol, vpnConfig)
                 } else {

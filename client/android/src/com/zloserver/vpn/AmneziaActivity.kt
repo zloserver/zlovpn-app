@@ -44,6 +44,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import com.zloserver.vpn.protocol.ProtocolState
 import com.zloserver.vpn.protocol.getStatistics
+import com.zloserver.vpn.protocol.getServerCheck
 import com.zloserver.vpn.protocol.getStatus
 import com.zloserver.vpn.protocol.xray.LocalXray
 import com.zloserver.vpn.qt.QtAndroidController
@@ -121,6 +122,12 @@ class AmneziaActivity : QtActivity() {
                         }
                         // todo: add error reporting to Qt
                         QtAndroidController.onServiceError()
+                    }
+
+                    ServiceEvent.SERVER_CHECKED -> {
+                        msg.data?.getServerCheck()?.let { (serverId, state) ->
+                            QtAndroidController.onServerChecked(serverId, state.ordinal)
+                        }
                     }
                 }
             }

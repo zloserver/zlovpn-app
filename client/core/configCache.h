@@ -41,9 +41,11 @@ public:
     std::optional<qint64> estimatedTimeLeft() const;
     QDateTime timeLeftFetchedAt() const;
 
-    // Called when the VPN reached "Connected" with this config
+    // Called when the server has answered through the VPN (where that is not checked: when the VPN is up)
     void rememberServer(const QString &regionId, const QString &url, const QString &serverId = {},
                         const std::optional<RoutingProfileRef> &routingProfile = std::nullopt);
+    // The server doesn't answer: the other saved ones of the region are tried before it
+    void moveServerToEnd(const QString &regionId, const QString &url);
     // Most recently connected first, without entries older than 30 days
     QList<Server> servers(const QString &regionId) const;
     bool hasServers() const;

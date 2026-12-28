@@ -47,6 +47,12 @@ VpnConnection::VpnConnection(std::shared_ptr<Settings> settings, QObject *parent
             &VpnConnection::onConnectionStateChanged);
     connect(IosController::Instance(), &IosController::bytesChanged, this, &VpnConnection::onBytesChanged);
     IosController::Instance()->setAutoReconnect(m_settings->isAutoReconnect(), m_settings->isAlwaysOn());
+    // iOS lets the extension only answer the app, so the app has to ask
+    connect(&m_checkTimer, &QTimer::timeout, IosController::Instance(), &IosController::askServerCheck);
+    connect(IosController::Instance(), &IosController::serverChecked, this, &VpnConnection::serverChecked);
+#endif
+#ifdef Q_OS_ANDROID
+    connect(AndroidController::instance(), &AndroidController::serverChecked, this, &VpnConnection::serverChecked);
 #endif
 #ifdef AMNEZIA_DESKTOP
     connect(IpcClientEvents::Instance(), &IpcClientEvents::splitTunnelingFailed, this,
@@ -436,7 +442,8 @@ void VpnConnection::appendXrayRouting() {
         xrayConfig = XrayRouting::stripProviderRouting(xrayConfig);
 
     const bool hasProviderRules = XrayRouting::hasDirectOutbound(xrayConfig);
-    const bool useForSites = sitesEnabled && XrayRouting::canApplyUserRouting(xrayConfig);
+    const bool canAddRules = XrayRouting::canApplyUserRouting(xrayConfig);
+    const bool useForSites = sitesEnabled && canAddRules;
     XrayRouting::UserSites sites;
     if (sitesEnabled)
         sites = XrayRouting::parseUserSites(m_settings->vpnSites(m_settings->routeMode()).keys());
@@ -474,6 +481,9 @@ void VpnConnection::appendXrayRouting() {
 #ifdef AMNEZIA_DESKTOP
     if (splitByXray && m_settings->isSaveLogs())
         xrayConfig = XrayTrafficLog::enable(xrayConfig);
+#else
+    if (canAddRules)
+        xrayConfig = XrayRouting::routeServerCheck(xrayConfig);
 #endif
 
     m_vpnConfiguration.insert(key, xrayConfig);

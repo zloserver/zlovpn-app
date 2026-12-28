@@ -71,4 +71,12 @@ public enum Socks5Tunnel {
     public static func quit() {
         hev_socks5_tunnel_quit()
     }
+
+    /// Whole IP packets since the start: `sent` by the apps into the tunnel, `received` by them from it
+    static func traffic() -> TunnelTraffic {
+        var sentPackets = 0, sentBytes = 0, receivedPackets = 0, receivedBytes = 0
+        hev_socks5_tunnel_stats(&sentPackets, &sentBytes, &receivedPackets, &receivedBytes)
+        return TunnelTraffic(sentPackets: sentPackets, sentBytes: sentBytes,
+                             receivedPackets: receivedPackets, receivedBytes: receivedBytes)
+    }
 }

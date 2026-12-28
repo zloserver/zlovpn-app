@@ -12,6 +12,7 @@ import com.zloserver.vpn.protocol.Protocol
 import com.zloserver.vpn.protocol.ProtocolState.CONNECTED
 import com.zloserver.vpn.protocol.ProtocolState.DISCONNECTED
 import com.zloserver.vpn.protocol.ProtocolState.RECONNECTING
+import com.zloserver.vpn.protocol.ServerCheckResult
 import com.zloserver.vpn.protocol.Statistics
 import com.zloserver.vpn.protocol.VpnStartException
 import org.amnezia.vpn.protocol.xray.libXray.DialerController
@@ -23,6 +24,7 @@ import com.zloserver.vpn.util.net.InetNetwork
 import com.zloserver.vpn.util.net.ip
 import com.zloserver.vpn.util.net.parseInetAddress
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 private const val TAG = "Xray"
@@ -34,6 +36,8 @@ class Xray : Protocol() {
     private var isRunning: Boolean = false
     private var runningConfig: String = ""
     override val statistics: Statistics = Statistics.EMPTY_STATISTICS
+    override val serverCheck = MutableStateFlow(ServerCheckResult())
+    private var serverChecker: ServerCheck? = null
 
     override fun internalInit() {
         Seq.setContext(context)
@@ -75,6 +79,11 @@ class Xray : Protocol() {
         start(xrayConfig, xrayJsonConfig.toString(), vpnBuilder, protect)
         state.value = CONNECTED
         isRunning = true
+
+        serverChecker?.stop()
+        serverChecker = ServerCheck(
+            config.optString("serverId"), xrayConfig.socksPort, xrayJsonConfig, protect, serverCheck
+        ).also { it.start() }
     }
 
     private fun parseConfig(config: JSONObject, xrayJsonConfig: JSONObject, remoteAddress: InetAddress): XrayConfig {
@@ -156,6 +165,9 @@ class Xray : Protocol() {
     }
 
     override fun stopVpn() {
+        serverChecker?.stop()
+        serverChecker = null
+
         LibXray.stopXray().isNotNullOrBlank { err ->
             Log.e(TAG, "Failed to stop XRay: $err")
         }
@@ -174,6 +186,7 @@ class Xray : Protocol() {
      */
     override suspend fun reconnectVpn(vpnBuilder: Builder) {
         while (!restartXray()) delay(RESTART_RETRY_DELAY)
+        serverChecker?.networkChanged()
         // a disconnection may have started in the meantime, it waits for this method and then stops Xray
         state.compareAndSet(RECONNECTING, CONNECTED)
     }

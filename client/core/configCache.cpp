@@ -110,6 +110,23 @@ void ConfigCache::rememberServer(const QString &regionId, const QString &url, co
     store(cache);
 }
 
+void ConfigCache::moveServerToEnd(const QString &regionId, const QString &url) {
+    QJsonObject cache = load();
+    QJsonObject servers = cache.value("servers").toObject();
+    QJsonArray regionServers = servers.value(regionId).toArray();
+    const QString host = hostOf(url);
+
+    for (qsizetype i = 0; i + 1 < regionServers.size(); ++i) {
+        if (regionServers.at(i).toObject().value("host").toString() != host)
+            continue;
+        regionServers.append(regionServers.takeAt(i));
+        servers[regionId] = regionServers;
+        cache["servers"] = servers;
+        store(cache);
+        return;
+    }
+}
+
 QList<ConfigCache::Server> ConfigCache::servers(const QString &regionId) const {
     QList<Server> result;
     const QDateTime oldest = QDateTime::currentDateTimeUtc().addDays(-SERVER_TTL_DAYS);

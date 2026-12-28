@@ -83,6 +83,7 @@ qt_add_executable(${PROJECT} MANUAL_FINALIZATION
         core/configCache.h core/configCache.cpp
         core/routingProfile.h core/routingProfile.cpp
         core/serverList.h core/serverList.cpp
+        core/serverCheck.h
         core/serverPinger.h core/serverPinger.cpp
         core/exitPinger.h core/exitPinger.cpp
         core/localXray.h core/localXray.cpp

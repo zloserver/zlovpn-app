@@ -5,6 +5,7 @@
 
 #include <atomic>
 
+#include "core/serverCheck.h"
 #include "protocols/vpnprotocol.h"
 
 #ifdef __OBJC__
@@ -21,6 +22,7 @@ struct Action
     static const char *stop;
     static const char *getTunnelId;
     static const char *getStatus;
+    static const char *getServerCheck;
 };
 
 struct MessageKey
@@ -57,6 +59,7 @@ public:
 
     void getBackendLogs(std::function<void(const QString &)> &&callback);
     void checkStatus();
+    void askServerCheck();
 
     bool shareText(const QStringList &filesToSend);
     QString openFile();
@@ -65,6 +68,7 @@ public:
 signals:
     void connectionStateChanged(Vpn::ConnectionState state);
     void bytesChanged(quint64 receivedBytes, quint64 sentBytes);
+    void serverChecked(const QString &serverId, ServerCheck::State state);
     void importConfigFromOutside(const QString);
     void importBackupFromOutside(const QString);
 
