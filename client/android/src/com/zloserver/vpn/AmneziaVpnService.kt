@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import com.zloserver.vpn.protocol.BadConfigException
+import com.zloserver.vpn.protocol.Protocol
 import com.zloserver.vpn.protocol.ProtocolState.CONNECTED
 import com.zloserver.vpn.protocol.ProtocolState.CONNECTING
 import com.zloserver.vpn.protocol.ProtocolState.DISCONNECTED
@@ -69,13 +70,17 @@ const val MSG_SAVE_LOGS = "SAVE_LOGS"
 const val MSG_CLIENT_NAME = "CLIENT_NAME"
 
 const val AFTER_PERMISSION_CHECK = "AFTER_PERMISSION_CHECK"
+const val AFTER_SERVICE_LOSS = "AFTER_SERVICE_LOSS"
 private const val PREFS_CONFIG_KEY = "LAST_CONF"
+private const val PREFS_KEEP_CONNECTED = "KEEP_CONNECTED"
 private const val PREFS_SERVER_NAME = "LAST_SERVER_NAME"
 private const val PREFS_SERVER_INDEX = "LAST_SERVER_INDEX"
 // private const val STATISTICS_SENDING_TIMEOUT = 1000L
 private const val TRAFFIC_STATS_UPDATE_TIMEOUT = 1000L
 private const val DISCONNECT_TIMEOUT = 5000L
 private const val STOP_SERVICE_TIMEOUT = 5000L
+private const val FIRST_RETRY_DELAY = 2000L
+private const val MAX_RETRY_DELAY = 30000L
 
 @SuppressLint("Registered")
 open class AmneziaVpnService : VpnService() {
@@ -218,10 +223,19 @@ open class AmneziaVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val isAlwaysOn = intent != null && intent.action == SERVICE_INTERFACE
+        // by the system or, if it doesn't do that, by the app
+        val isRestarted = flags and START_FLAG_REDELIVERY != 0 ||
+            intent?.getBooleanExtra(AFTER_SERVICE_LOSS, false) == true
 
-        if (isAlwaysOn) {
+        if (isRestarted && !isAlwaysOn) {
+            // the process was killed or crashed. The intent has the server the service was first started with,
+            // it may have been changed since, and the user may have turned the VPN off
+            val keepConnected = Prefs.load<Boolean>(PREFS_KEEP_CONNECTED)
+            Log.w(TAG, "The service is started again after its process was lost, the VPN was ${if (keepConnected) "on" else "off"}")
+            if (keepConnected) connect(isAutomatic = true)
+        } else if (isAlwaysOn) {
             Log.d(TAG, "Start service via Always-on")
-            connect()
+            connect(isAutomatic = true)
         } else if (intent?.getBooleanExtra(AFTER_PERMISSION_CHECK, false) == true) {
             Log.d(TAG, "Start service after permission check")
             connect()
@@ -234,6 +248,7 @@ open class AmneziaVpnService : VpnService() {
             serviceNotification.buildNotification(serverName, vpnProto?.label, protocolState.value),
             foregroundServiceTypeCompat
         )
+        if (isRestarted && isUnknown && !isServiceBound) stopService()
         return START_REDELIVER_INTENT
     }
 
@@ -380,12 +395,15 @@ open class AmneziaVpnService : VpnService() {
 
                 when (protocolState) {
                     CONNECTED -> {
+                        Prefs.save(PREFS_KEEP_CONNECTED, true)
                         networkState.bindNetworkListener()
                         // if (isActivityConnected) launchSendingStatistics()
                         launchTrafficStatsUpdate()
                     }
 
                     DISCONNECTED -> {
+                        // disconnect() may come while the protocol is starting and be followed by CONNECTED
+                        Prefs.save(PREFS_KEEP_CONNECTED, false)
                         networkState.unbindNetworkListener()
                         stopTrafficStatsUpdateJob()
                         // stopSendingStatistics()
@@ -481,17 +499,20 @@ open class AmneziaVpnService : VpnService() {
     }
 
     @MainThread
-    private fun connect(vpnConfig: String? = null) {
+    private fun connect(vpnConfig: String? = null, isAutomatic: Boolean = false) {
         if (vpnConfig == null) {
-            connectToVpn(Prefs.load(PREFS_CONFIG_KEY))
+            connectToVpn(Prefs.load(PREFS_CONFIG_KEY), isAutomatic)
         } else {
             Prefs.save(PREFS_CONFIG_KEY, vpnConfig)
-            connectToVpn(vpnConfig)
+            connectToVpn(vpnConfig, isAutomatic)
         }
     }
 
+    /**
+     * @param isAutomatic started by the system: there is nobody to press the button again, so keep trying
+     */
     @MainThread
-    private fun connectToVpn(vpnConfig: String) {
+    private fun connectToVpn(vpnConfig: String, isAutomatic: Boolean) {
         if (isConnected || protocolState.value == CONNECTING || protocolState.value == RECONNECTING) return
 
         Log.d(TAG, "Start VPN connection")
@@ -525,13 +546,38 @@ open class AmneziaVpnService : VpnService() {
 
             vpnProto?.protocol?.let { protocol ->
                 protocol.initialize(applicationContext, protocolState, ::onError)
-                protocol.startVpn(config, Builder(), ::protect)
+                if (isAutomatic) {
+                    startVpnWithRetries(protocol, vpnConfig)
+                } else {
+                    protocol.startVpn(config, Builder(), ::protect)
+                }
             }
+        }
+    }
+
+    // After a restart there may be no network yet, so the address of the server can't be resolved
+    private suspend fun startVpnWithRetries(protocol: Protocol, vpnConfig: String) {
+        var retryDelay = FIRST_RETRY_DELAY
+        while (true) {
+            try {
+                // the protocol changes the config, so take a new one each time
+                protocol.startVpn(JSONObject(vpnConfig), Builder(), ::protect)
+                return
+            } catch (e: Exception) {
+                val isTemporary = e is VpnStartException || e is UnknownHostException || e is IllegalArgumentException
+                // another VPN app was turned on, or the permission was taken away
+                if (!isTemporary || prepare(applicationContext) != null) throw e
+                Log.e(TAG, "Failed to start the VPN: $e, trying again in $retryDelay ms")
+            }
+            protocolState.value = RECONNECTING
+            delay(retryDelay)
+            retryDelay = minOf(retryDelay * 2, MAX_RETRY_DELAY)
         }
     }
 
     @MainThread
     private fun disconnect() {
+        Prefs.save(PREFS_KEEP_CONNECTED, false)
         if (isUnknown || isDisconnected || protocolState.value == DISCONNECTING) return
 
         Log.d(TAG, "Stop VPN connection")

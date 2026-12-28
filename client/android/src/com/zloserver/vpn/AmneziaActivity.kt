@@ -20,6 +20,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager.LayoutParams
 import android.webkit.MimeTypeMap
@@ -37,9 +38,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import com.zloserver.vpn.protocol.ProtocolState
 import com.zloserver.vpn.protocol.getStatistics
 import com.zloserver.vpn.protocol.getStatus
 import com.zloserver.vpn.protocol.xray.LocalXray
@@ -61,6 +64,10 @@ private const val CHECK_NOTIFICATION_PERMISSION_ACTION_CODE = 4
 
 private const val PREFS_NOTIFICATION_PERMISSION_ASKED = "NOTIFICATION_PERMISSION_ASKED"
 
+private const val FIRST_SERVICE_RESTART_DELAY = 1000L
+private const val MAX_SERVICE_RESTART_DELAY = 30000L
+private const val STABLE_SERVICE_TIME = 60000L
+
 class AmneziaActivity : QtActivity() {
 
     private lateinit var mainScope: CoroutineScope
@@ -69,6 +76,9 @@ class AmneziaActivity : QtActivity() {
     private var isWaitingStatus = true
     private var isServiceConnected = false
     private var isInBoundState = false
+    private var isVpnOn = false
+    private var serviceRestartedAt = 0L
+    private var serviceRestartDelay = 0L
     private var notificationStateReceiver: BroadcastReceiver? = null
     private lateinit var vpnServiceMessenger: IpcMessenger
 
@@ -84,6 +94,7 @@ class AmneziaActivity : QtActivity() {
                     ServiceEvent.STATUS_CHANGED -> {
                         msg.data?.getStatus()?.let { (state) ->
                             Log.d(TAG, "Handle protocol state: $state")
+                            isVpnOn = state.isOn
                             QtAndroidController.onVpnStateChanged(state.ordinal)
                         }
                     }
@@ -91,7 +102,10 @@ class AmneziaActivity : QtActivity() {
                     ServiceEvent.STATUS -> {
                         if (isWaitingStatus) {
                             isWaitingStatus = false
-                            msg.data?.getStatus()?.let { QtAndroidController.onStatus(it) }
+                            msg.data?.getStatus()?.let {
+                                isVpnOn = it.state.isOn
+                                QtAndroidController.onStatus(it)
+                            }
                         }
                     }
 
@@ -142,6 +156,7 @@ class AmneziaActivity : QtActivity() {
                 vpnServiceMessenger.reset()
                 isWaitingStatus = true
                 QtAndroidController.onServiceDisconnected()
+                restoreVpnService()
                 doBindService()
             }
 
@@ -149,6 +164,7 @@ class AmneziaActivity : QtActivity() {
                 Log.w(TAG, "Binding to the ${name?.flattenToString()} unexpectedly died")
                 doUnbindService()
                 QtAndroidController.onServiceDisconnected()
+                restoreVpnService()
                 doBindService()
             }
         }
@@ -174,6 +190,7 @@ class AmneziaActivity : QtActivity() {
             onDeadObjectException = {
                 doUnbindService()
                 QtAndroidController.onServiceDisconnected()
+                restoreVpnService()
                 doBindService()
             }
         )
@@ -241,6 +258,12 @@ class AmneziaActivity : QtActivity() {
             vpnProto?.let { proto ->
                 if (AmneziaVpnService.isRunning(applicationContext, proto.processName)) {
                     doBindService()
+                } else {
+                    isVpnOn = withContext(Dispatchers.IO) { VpnStateStore.getVpnState() }.protocolState.isOn
+                    if (isVpnOn) {
+                        restoreVpnService()
+                        doBindService()
+                    }
                 }
             }
         }
@@ -324,6 +347,45 @@ class AmneziaActivity : QtActivity() {
             vpnServiceMessenger.reset()
             isInBoundState = false
             unbindService(serviceConnection)
+        }
+    }
+
+    private val ProtocolState.isOn: Boolean
+        get() = this == ProtocolState.CONNECTED || this == ProtocolState.RECONNECTING
+
+    /**
+     * The process of the service is gone while the VPN was on. The system starts the service again, but not on every
+     * phone: Xiaomi refuses unless the user has allowed autostart. The service itself knows whether to connect
+     */
+    @MainThread
+    private fun restoreVpnService() {
+        val proto = vpnProto
+        if (!isVpnOn || proto == null) return
+        isVpnOn = false
+
+        val now = SystemClock.elapsedRealtime()
+        serviceRestartDelay = when {
+            serviceRestartedAt == 0L || now - serviceRestartedAt > STABLE_SERVICE_TIME -> 0L
+            serviceRestartDelay == 0L -> FIRST_SERVICE_RESTART_DELAY
+            else -> minOf(serviceRestartDelay * 2, MAX_SERVICE_RESTART_DELAY)
+        }
+        serviceRestartedAt = now
+        Log.w(TAG, "The VPN service was lost with the VPN on, start it again in $serviceRestartDelay ms")
+
+        mainScope.launch {
+            delay(serviceRestartDelay)
+            Intent(this@AmneziaActivity, proto.serviceClass).apply {
+                putExtra(AFTER_SERVICE_LOSS, true)
+            }.also {
+                try {
+                    ContextCompat.startForegroundService(this@AmneziaActivity, it)
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "Failed to start ${proto.serviceClass.simpleName}: $e")
+                } catch (e: IllegalStateException) {
+                    // the app is in the background, see onStart()
+                    Log.e(TAG, "Not allowed to start ${proto.serviceClass.simpleName}: $e")
+                }
+            }
         }
     }
 

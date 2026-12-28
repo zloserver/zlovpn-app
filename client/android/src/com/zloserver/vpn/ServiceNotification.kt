@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.zloserver.vpn.protocol.ProtocolState
 import com.zloserver.vpn.protocol.ProtocolState.CONNECTED
 import com.zloserver.vpn.protocol.ProtocolState.DISCONNECTED
+import com.zloserver.vpn.protocol.ProtocolState.RECONNECTING
 import com.zloserver.vpn.util.Log
 import com.zloserver.vpn.util.net.TrafficStats.TrafficData
 
@@ -118,7 +119,8 @@ class ServiceNotification(private val context: Context) {
 
     private fun getAction(state: ProtocolState): Action? {
         return when (state) {
-            CONNECTED -> {
+            // reconnecting may go on until there is a network again
+            CONNECTED, RECONNECTING -> {
                 Action(
                     0, context.getString(R.string.disconnect),
                     PendingIntent.getBroadcast(

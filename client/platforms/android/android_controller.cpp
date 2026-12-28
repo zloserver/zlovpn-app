@@ -133,7 +133,8 @@ void AndroidController::callActivityMethod(const char *methodName, const char *s
 ErrorCode AndroidController::start(const QJsonObject &vpnConfig)
 {
     isWaitingStatus = false;
-    auto config = QJsonDocument(vpnConfig).toJson();
+    // compact: it goes to the service through Binder, which has a size limit, and ZloVPN exclusions alone take 180 KB
+    auto config = QJsonDocument(vpnConfig).toJson(QJsonDocument::Compact);
     callActivityMethod("start", "(Ljava/lang/String;)V",
                        QJniObject::fromString(config).object<jstring>());
 
