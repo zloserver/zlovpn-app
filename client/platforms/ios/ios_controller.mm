@@ -8,6 +8,8 @@
 #include <QThread>
 #include <QEventLoop>
 
+#include <algorithm>
+
 #include "../protocols/vpnprotocol.h"
 #import "ios_controller_wrapper.h"
 
@@ -48,7 +50,7 @@ Vpn::ConnectionState iosStatusToState(NEVPNStatus status) {
     case NEVPNStatusConnected:
         return Vpn::ConnectionState::Connected;
     case NEVPNStatusReasserting:
-        return Vpn::ConnectionState::Connecting;
+        return Vpn::ConnectionState::Reconnecting;
     case NEVPNStatusDisconnecting:
         return Vpn::ConnectionState::Disconnecting;
     default:
@@ -58,6 +60,60 @@ Vpn::ConnectionState iosStatusToState(NEVPNStatus status) {
 
 namespace {
 IosController* s_instance = nullptr;
+
+bool isStopped(NETunnelProviderManager *manager)
+{
+    NEVPNStatus status = manager.connection.status;
+    return status == NEVPNStatusDisconnected || status == NEVPNStatusInvalid;
+}
+
+// All servers share one VPN configuration. iOS limits the total size of the saved ones, and each holds the whole Xray
+// config, ZloVPN exclusions included. The app used to save one per server and never removed them, until iOS refused
+// to save any more: "total NetworkExtension configuration size limit exceeded", shown as error 101.
+NETunnelProviderManager *managerToKeep(NSArray<NETunnelProviderManager *> *managers)
+{
+    NETunnelProviderManager *kept = nil;
+    for (NETunnelProviderManager *manager in managers) {
+        if (!isStopped(manager)) {
+            return manager;
+        }
+        if (!kept || (manager.enabled && !kept.enabled)) {
+            kept = manager;
+        }
+    }
+    return kept;
+}
+
+// "on" or "off", see TunnelState in PacketTunnelProvider.swift
+NSURL *tunnelStateFile()
+{
+    NSURL *group = [[NSFileManager defaultManager]
+        containerURLForSecurityApplicationGroupIdentifier:[NSString stringWithUTF8String:GROUP_ID]];
+    return [group URLByAppendingPathComponent:@"vpn-state"];
+}
+
+// whether the tunnel has to be on: it was started and nobody has turned it off, neither here nor in the iOS settings
+bool isTunnelWanted()
+{
+    NSString *state = [NSString stringWithContentsOfURL:tunnelStateFile() encoding:NSUTF8StringEncoding error:nil];
+    return [state isEqualToString:@"on"];
+}
+
+void setTunnelNotWanted()
+{
+    NSError *error = nil;
+    if (![@"off" writeToURL:tunnelStateFile() atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+        qWarning() << "Failed to save the state of the VPN:" << error.localizedDescription.UTF8String;
+    }
+}
+
+constexpr int64_t REMOVAL_TIMEOUT_SECONDS = 15;
+constexpr int STOP_TIMEOUT_MS = 5000;
+constexpr int STOP_CHECK_INTERVAL_MS = 50;
+constexpr int64_t SAVE_TIMEOUT_SECONDS = 5;
+constexpr int MAX_RESTART_DELAY_SECONDS = 30;
+// a tunnel that works for less is started again with a growing delay
+constexpr int64_t STABLE_CONNECTION_MS = 60000;
 }
 
 IosController::IosController() : QObject()
@@ -97,19 +153,19 @@ bool IosController::initialize()
             NSInteger managerCount = managers.count;
             qDebug() << "IosController::initialize : We have received managers:" << (long)managerCount;
 
-
-            for (NETunnelProviderManager *manager in managers) {
-                qDebug() << "IosController::initialize : VPNC: " << manager.localizedDescription;
-
-                if (manager.connection.status == NEVPNStatusConnected) {
-                    m_currentTunnel = manager;
-                    qDebug() << "IosController::initialize : VPN already connected with" << manager.localizedDescription;
-                    emit connectionStateChanged(Vpn::ConnectionState::Connected);
-                    break;
-
-                    // TODO: show connected state
-                }
+            // also when it is only connecting or stopped: the user must be able to turn it off
+            NETunnelProviderManager *manager = managerToKeep(managers);
+            setCurrentTunnel(manager);
+            if (manager && !isStopped(manager)) {
+                const Vpn::ConnectionState state = iosStatusToState(manager.connection.status);
+                qInfo() << "VPN is already on with" << manager.localizedDescription << state;
+                emit connectionStateChanged(state);
+            } else if (manager && m_autoReconnect && isTunnelWanted()) {
+                qWarning() << "The VPN has dropped while the app was closed";
+                emit connectionStateChanged(Vpn::ConnectionState::Reconnecting);
+                scheduleRestart();
             }
+            updateRestartBySystem();
         }
         @catch (NSException *exception) {
             qDebug() << "IosController::setTunnel : exception" << QString::fromNSString(exception.reason);
@@ -141,11 +197,19 @@ bool IosController::connectVpn(amnezia::Proto proto, const QJsonObject& configur
 
     qDebug() << "IosController::connectVpn" << tunnelName;
 
-    m_currentTunnel = nullptr;
+    setTunnelNotWanted();
+    setCurrentTunnel(nil);
+    m_restartRequested = false;
+    m_restartAttempts = 0;
+
+    // before old configurations are removed: their last status is not about this connection
+    [[NSNotificationCenter defaultCenter]
+        removeObserver:(__bridge NSObject *)m_iosControllerWrapper];
 
     dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    dispatch_group_t removals = dispatch_group_create();
     __block bool ok = true;
-    __block bool isNewTunnelCreated = false;
+    __block int removedCount = 0;
 
     [NETunnelProviderManager loadAllFromPreferencesWithCompletionHandler:^(NSArray<NETunnelProviderManager *> * _Nullable managers, NSError * _Nullable error) {
         @try {
@@ -160,31 +224,35 @@ bool IosController::connectVpn(amnezia::Proto proto, const QJsonObject& configur
             qDebug() << "IosController::connectVpn : We have received managers:" << (long)managerCount;
 
 
-            for (NETunnelProviderManager *manager in managers) {
-                if ([manager.localizedDescription isEqualToString:tunnelName.toNSString()]) {
-                    m_currentTunnel = manager;
-                    qDebug() << "IosController::connectVpn : Using existing tunnel:" << manager.localizedDescription;
-                    if (manager.connection.status == NEVPNStatusConnected) {
-                        emit connectionStateChanged(Vpn::ConnectionState::Connected);
-                        return;
-                    }
-
-                    break;
-                }
+            setCurrentTunnel(managerToKeep(managers));
+            if (m_currentTunnel) {
+                qDebug() << "IosController::connectVpn : Using existing tunnel:" << m_currentTunnel.localizedDescription;
+            } else {
+                NETunnelProviderManager *created = [[NETunnelProviderManager alloc] init];
+                setCurrentTunnel(created);
+                [created release];
+                qDebug() << "IosController::connectVpn : Creating new tunnel";
             }
 
-            if (!m_currentTunnel) {
-                isNewTunnelCreated = true;
-                m_currentTunnel = [[NETunnelProviderManager alloc] init];
-                m_currentTunnel.localizedDescription = [NSString stringWithUTF8String:tunnelName.toStdString().c_str()];
-                qDebug() << "IosController::connectVpn : Creating new tunnel" << m_currentTunnel.localizedDescription;
+            for (NETunnelProviderManager *manager in managers) {
+                if (manager == m_currentTunnel) {
+                    continue;
+                }
+                ++removedCount;
+                dispatch_group_enter(removals);
+                [manager removeFromPreferencesWithCompletionHandler:^(NSError *removeError) {
+                    if (removeError) {
+                        qWarning() << "Failed to remove an old VPN configuration:" << removeError.localizedDescription.UTF8String;
+                    }
+                    dispatch_group_leave(removals);
+                }];
             }
 
         }
         @catch (NSException *exception) {
             qDebug() << "IosController::connectVpn : exception" << QString::fromNSString(exception.reason);
             ok = false;
-            m_currentTunnel = nullptr;
+            setCurrentTunnel(nil);
         }
         @finally {
             dispatch_semaphore_signal(semaphore);
@@ -194,8 +262,35 @@ bool IosController::connectVpn(amnezia::Proto proto, const QJsonObject& configur
     dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
     if (!ok) return false;
 
-    [[NSNotificationCenter defaultCenter]
-        removeObserver:(__bridge NSObject *)m_iosControllerWrapper];
+    if (removedCount > 0) {
+        qInfo() << "Removing old VPN configurations:" << removedCount;
+        if (dispatch_group_wait(removals, dispatch_time(DISPATCH_TIME_NOW, REMOVAL_TIMEOUT_SECONDS * NSEC_PER_SEC)) != 0) {
+            qWarning() << "Old VPN configurations are still being removed";
+        }
+
+        // iOS may refuse to save a configuration that was loaded before the others changed
+        [m_currentTunnel loadFromPreferencesWithCompletionHandler:^(NSError *loadError) {
+            if (loadError) {
+                qWarning() << "Failed to reload the VPN configuration:" << loadError.localizedDescription.UTF8String;
+            }
+            dispatch_semaphore_signal(semaphore);
+        }];
+        dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+    }
+
+    // or iOS would start the previous server again right after the stop below
+    turnOffRestartBySystem();
+
+    // a running tunnel would stay with the server it was started with
+    if (!isStopped(m_currentTunnel)) {
+        [m_currentTunnel.connection stopVPNTunnel];
+        for (int waited = 0; waited < STOP_TIMEOUT_MS && !isStopped(m_currentTunnel); waited += STOP_CHECK_INTERVAL_MS) {
+            QThread::msleep(STOP_CHECK_INTERVAL_MS);
+        }
+    }
+
+    // shown in the iOS settings
+    m_currentTunnel.localizedDescription = tunnelName.toNSString();
 
     [[NSNotificationCenter defaultCenter]
         addObserver:(__bridge NSObject *)m_iosControllerWrapper
@@ -226,12 +321,116 @@ bool IosController::connectVpn(amnezia::Proto proto, const QJsonObject& configur
     return false;
 }
 
+void IosController::setCurrentTunnel(NETunnelProviderManager *manager)
+{
+    // no ARC in this file
+    [manager retain];
+    [m_currentTunnel release];
+    m_currentTunnel = manager;
+}
+
+bool IosController::isRestartedBySystem() const
+{
+    return m_currentTunnel && m_currentTunnel.onDemandEnabled;
+}
+
+void IosController::setAutoReconnect(bool enabled, bool alwaysOn)
+{
+    m_autoReconnect = enabled;
+    m_alwaysOn = alwaysOn;
+    m_restartRequested = false;
+    updateRestartBySystem();
+}
+
+// only for a working tunnel: a server that can't be connected to must not be tried again and again by iOS
+void IosController::updateRestartBySystem()
+{
+    if (!m_currentTunnel) {
+        return;
+    }
+    const bool isNeeded = m_autoReconnect && m_alwaysOn;
+    if (!isNeeded && isRestartedBySystem()) {
+        saveRestartBySystem(false);
+    } else if (isNeeded && !isRestartedBySystem() && !m_restartRequested
+               && m_currentTunnel.connection.status == NEVPNStatusConnected) {
+        m_restartRequested = true;
+        saveRestartBySystem(true);
+    }
+}
+
+// "Connect On Demand" of iOS. It starts the tunnel again whenever it has stopped, for any reason and with the app
+// suspended, which nothing else can do. The price: turned off in the iOS settings, the VPN comes back as well, only the
+// app can turn it off for good. The network extension is not allowed to change this. So it is on only if the user asks.
+void IosController::saveRestartBySystem(bool enabled, std::function<void()> done)
+{
+    NETunnelProviderManager *manager = m_currentTunnel;
+    if (enabled) {
+        NEOnDemandRuleConnect *always = [[NEOnDemandRuleConnect alloc] init];
+        always.interfaceTypeMatch = NEOnDemandRuleInterfaceTypeAny;
+        manager.onDemandRules = @[always];
+        [always release];
+    }
+    manager.onDemandEnabled = enabled;
+
+    [manager saveToPreferencesWithCompletionHandler:^(NSError *saveError) {
+        if (saveError) {
+            qWarning() << "Failed to turn the restart of the VPN by iOS" << (enabled ? "on:" : "off:")
+                       << saveError.localizedDescription.UTF8String;
+        } else {
+            qInfo() << "Restart of the VPN by iOS is" << (enabled ? "on" : "off");
+        }
+        // iOS stops reporting the status of a tunnel that was saved and not loaded again
+        [manager loadFromPreferencesWithCompletionHandler:^(NSError *loadError) {
+            if (loadError) {
+                qWarning() << "Failed to reload the VPN configuration:" << loadError.localizedDescription.UTF8String;
+            }
+            if (done) {
+                done();
+            }
+        }];
+    }];
+}
+
+void IosController::turnOffRestartBySystem()
+{
+    if (!isRestartedBySystem()) {
+        return;
+    }
+    dispatch_semaphore_t saved = dispatch_semaphore_create(0);
+    saveRestartBySystem(false, [saved]() { dispatch_semaphore_signal(saved); });
+    if (dispatch_semaphore_wait(saved, dispatch_time(DISPATCH_TIME_NOW, SAVE_TIMEOUT_SECONDS * NSEC_PER_SEC)) != 0) {
+        qWarning() << "No answer from iOS about the restart of the VPN";
+    }
+}
+
+void IosController::scheduleRestart()
+{
+    const int delay = std::min(MAX_RESTART_DELAY_SECONDS, m_restartAttempts == 0 ? 0 : 1 << std::min(m_restartAttempts, 5));
+    ++m_restartAttempts;
+    qWarning() << "The VPN has stopped by itself, starting it again in" << delay << "s, attempt" << m_restartAttempts;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        // turned off or started in the meantime
+        if (!m_currentTunnel || !isStopped(m_currentTunnel) || !(isTunnelWanted() || isRestartedBySystem())) {
+            return;
+        }
+        NSError *startError = nil;
+        if (![m_currentTunnel.connection startVPNTunnelWithOptions:nil andReturnError:&startError]) {
+            qWarning() << "Failed to start the VPN again:" << startError.localizedDescription.UTF8String;
+            scheduleRestart();
+        }
+    });
+}
+
 void IosController::disconnectVpn()
 {
     if (!m_currentTunnel) {
         emit connectionStateChanged(Vpn::ConnectionState::Disconnected);
         return;
     }
+
+    ++m_startId;
+    setTunnelNotWanted();
+    turnOffRestartBySystem();
 
     if ([m_currentTunnel.connection isKindOfClass:[NETunnelProviderSession class]]) {
         NEVPNStatus status = m_currentTunnel.connection.status;
@@ -274,7 +473,7 @@ void IosController::vpnStatusDidChange(void *pNotification)
             if (@available(iOS 16.0, *)) {
                 [session fetchLastDisconnectErrorWithCompletionHandler:^(NSError * _Nullable error) {
                     if (error != nil) {
-                        qDebug() << "Disconnect error" << error.domain << error.code << error.localizedDescription;
+                        qWarning() << "Disconnect error" << error.domain << error.code << error.localizedDescription;
 
                         if ([error.domain isEqualToString:NEVPNConnectionErrorDomain]) {
                             switch (error.code) {
@@ -364,6 +563,22 @@ void IosController::vpnStatusDidChange(void *pNotification)
             } else {
                 qDebug() << "Disconnect error is unavailable on iOS < 16.0";
             }
+        }
+
+        const bool isCurrent = m_currentTunnel && session == m_currentTunnel.connection;
+        if (isCurrent && session.status == NEVPNStatusConnected) {
+            m_connectedTimer.start();
+            updateRestartBySystem();
+        }
+        if (isCurrent && session.status == NEVPNStatusDisconnected && m_autoReconnect
+            && (isTunnelWanted() || isRestartedBySystem())) {
+            if (m_connectedTimer.isValid() && m_connectedTimer.elapsed() > STABLE_CONNECTION_MS) {
+                m_restartAttempts = 0;
+            }
+            m_connectedTimer.invalidate();
+            emit connectionStateChanged(Vpn::ConnectionState::Reconnecting);
+            scheduleRestart();
+            return;
         }
 
         emit connectionStateChanged(iosStatusToState(session.status));
@@ -657,7 +872,7 @@ bool IosController::startWireGuard(const QString &config)
 
 bool IosController::startXray(const QString &config)
 {
-    qDebug() << "IosController::startXray";
+    qDebug() << "IosController::startXray" << "configuration size:" << config.size() / 1024 << "KB";
 
     NETunnelProviderProtocol *tunnelProtocol = [[NETunnelProviderProtocol alloc] init];
     tunnelProtocol.providerBundleIdentifier = [NSString stringWithUTF8String:VPN_NE_BUNDLEID];
@@ -685,6 +900,7 @@ void IosController::startTunnel()
 
     [m_currentTunnel setEnabled:YES];
 
+    const int startId = ++m_startId;
     [m_currentTunnel saveToPreferencesWithCompletionHandler:^(NSError *saveError) {
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
 
@@ -701,6 +917,11 @@ void IosController::startTunnel()
                         return;
                     }
 
+                    if (startId != m_startId) {
+                        qInfo() << "The VPN was turned off before it has started";
+                        return;
+                    }
+
                     NSError *startError = nil;
                     qDebug() << iosStatusToState(m_currentTunnel.connection.status);
 
@@ -712,6 +933,9 @@ void IosController::startTunnel()
                         emit connectionStateChanged(Vpn::ConnectionState::Error);
                     } else {
                         qDebug().nospace() << "IosController::startTunnel :" << m_currentTunnel.localizedDescription << protocolName << " : Starting the tunnel succeeded";
+                        // turned off right after the check above
+                        if (startId != m_startId)
+                            [m_currentTunnel.connection stopVPNTunnel];
                     }
             }];
         });

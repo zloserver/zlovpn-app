@@ -50,6 +50,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     var xrayNetworkMonitor: XrayNetworkMonitor?
     // what Xray was started with, to write it again on a restart
     var xrayConfigData: Data?
+    // changes with every start and stop, so that tun2socks of a stopped tunnel isn't started again
+    let xrayRun = XrayRun()
 
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
       guard let message = String(data: messageData, encoding: .utf8) else {
@@ -59,7 +61,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
           return
       }
 
-      neLog(.info, title: "App said: ", message: message)
+      let text = message
 
       guard let message = try? JSONSerialization.jsonObject(with: messageData, options: []) as? [String: Any] else {
           neLog(.error, message: "Failed to serialize message from app")
@@ -78,8 +80,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
       }
 
       if action == Constants.kActionStatus {
+          // comes every second while the app is open, not for the log
           handleStatusAppMessage(messageData,
                                  completionHandler: completionHandler)
+      } else {
+          neLog(.info, title: "App said: ", message: text)
+          completionHandler(nil)
       }
   }
 
@@ -88,7 +94,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let activationAttemptId = options?[Constants.kActivationAttemptId] as? String
         let errorNotifier = ErrorNotifier(activationAttemptId: activationAttemptId)
 
-        neLog(.info, message: "Start tunnel")
+        Log.trim(at: Log.neLogURL)
+        let isOnDemand = (options?[Constants.kMessageKeyOnDemand] as? NSNumber)?.boolValue ?? false
+        neLog(.info, message: isOnDemand ? "Start tunnel, by iOS itself" : "Start tunnel")
 
         if let protocolConfiguration = protocolConfiguration as? NETunnelProviderProtocol {
             let providerConfiguration = protocolConfiguration.providerConfiguration
@@ -107,6 +115,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
+        let completionHandler: ((any Error)?) -> Void = { error in
+            if error == nil {
+                TunnelState.save(isOn: true)
+            }
+            completionHandler(error)
+        }
+
         switch protoType {
         case .wireguard:
             startWireguard(activationAttemptId: activationAttemptId,
@@ -122,6 +137,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
   
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        neLog(reason == .userInitiated ? .info : .error,
+              message: "Stop tunnel, reason \(reason.rawValue): \(reason.description)")
+        if reason.isChosenByUser {
+            TunnelState.save(isOn: false)
+        }
+
         guard let protoType else {
             completionHandler()
             return
@@ -151,7 +172,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         case .openvpn:
             handleOpenVPNStatusMessage(messageData, completionHandler: completionHandler)
         case .xray:
-            break;
+            // no statistics, but the app waits for an answer
+            completionHandler?(nil)
         }
     }
   
@@ -191,6 +213,33 @@ extension WireGuardLogLevel {
       return .error
     }
   }
+}
+
+/// Tells the app whether the VPN has to be on. Only the extension learns why the tunnel stops. If it crashes, the value
+/// stays "on", and that is how the app sees that the VPN has dropped and was not turned off. Read in ios_controller.mm
+enum TunnelState {
+    static func save(isOn: Bool) {
+        let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.zloserver.vpn")
+        do {
+            guard let url = group?.appendingPathComponent("vpn-state") else { return }
+            try Data((isOn ? "on" : "off").utf8).write(to: url, options: .atomic)
+        } catch {
+            neLog(.error, message: "Failed to save the state of the VPN: \(error)")
+        }
+    }
+}
+
+extension NEProviderStopReason {
+    /// Turned off in the iOS settings, in Control Center or in the app, or another VPN was turned on instead
+    var isChosenByUser: Bool {
+        switch self {
+        case .userInitiated, .providerDisabled, .authenticationCanceled, .configurationDisabled, .configurationRemoved,
+             .superceded, .userLogout, .userSwitch:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 extension NEProviderStopReason: CustomStringConvertible {

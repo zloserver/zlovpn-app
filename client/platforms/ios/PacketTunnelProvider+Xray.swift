@@ -22,6 +22,26 @@ extension Constants {
     }()
 }
 
+/// Tells whether the tunnel that started something is still the current one
+final class XrayRun {
+    private let lock = NSLock()
+    private var number = 0
+
+    @discardableResult
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        number += 1
+        return number
+    }
+
+    func isCurrent(_ run: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return run == number
+    }
+}
+
 /// Notices that the phone has moved to another network (Wi-Fi to cellular, another Wi-Fi) or has got the network back.
 /// Xray's connections to the server belong to the old network: nothing closes them, so the traffic would wait in them
 /// until they time out.
@@ -290,6 +310,7 @@ extension PacketTunnelProvider {
     }
 
     func stopXray(completionHandler: () -> Void) {
+        xrayRun.next()
         xrayNetworkMonitor?.stop()
         xrayNetworkMonitor = nil
         Socks5Tunnel.quit()
@@ -350,10 +371,22 @@ extension PacketTunnelProvider {
             return
         }
 
-        DispatchQueue.global().async {
+        let run = xrayRun.next()
+        DispatchQueue.global().async { [weak self] in
             xrayLog(.info, message: "Hev socks started")
             completionHandler(nil)
-            Socks5Tunnel.run(withConfig: configurationFilePath)
+
+            // it works until it is told to quit. Without it the VPN stays "connected" and nothing opens
+            var delay: TimeInterval = 1
+            while true {
+                let startedAt = Date()
+                let code = Socks5Tunnel.run(withConfig: configurationFilePath)
+                guard self?.xrayRun.isCurrent(run) == true else { return }
+                delay = Date().timeIntervalSince(startedAt) > 60 ? 1 : min(delay * 2, 30)
+                xrayLog(.error, message: "Hev socks stopped by itself, code \(code), starting it again in \(Int(delay)) s")
+                Thread.sleep(forTimeInterval: delay)
+                guard self?.xrayRun.isCurrent(run) == true else { return }
+            }
         }
     }
 }

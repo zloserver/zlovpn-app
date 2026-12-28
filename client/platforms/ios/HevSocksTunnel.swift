@@ -63,7 +63,7 @@ public enum Socks5Tunnel {
     @discardableResult
     public static func run(withConfig filePath: String) -> Int32 {
         guard let fileDescriptor = self.tunnelFileDescriptor else {
-            fatalError("Get tunnel file descriptor failed.")
+            return -1
         }
         return hev_socks5_tunnel_main(filePath.cString(using: .utf8), fileDescriptor)
     }

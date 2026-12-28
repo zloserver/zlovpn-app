@@ -96,6 +96,29 @@ struct Log {
     }
   }
 
+  // Nobody else limits the log of the extension. The end of it is kept
+  static func trim(at url: URL, over maxSize: UInt64 = 5_000_000, to size: UInt64 = 1_000_000) {
+    guard let fileHandle = try? FileHandle(forUpdating: url) else { return }
+
+    defer { fileHandle.closeFile() }
+
+    guard let end = try? fileHandle.seekToEnd(), end > maxSize else { return }
+
+    do {
+      try fileHandle.seek(toOffset: end - size)
+      var tail = try fileHandle.readToEnd() ?? Data()
+      // from the beginning of a line: half of a character would make the whole file unreadable
+      if let newline = tail.firstIndex(of: UInt8(ascii: "\n")) {
+        tail = tail.subdata(in: newline..<tail.endIndex)
+      }
+      try fileHandle.truncate(atOffset: 0)
+      try fileHandle.seek(toOffset: 0)
+      try fileHandle.write(contentsOf: tail)
+    } catch {
+      return
+    }
+  }
+
   static func clear(at url: URL) {
     if FileManager.default.fileExists(atPath: url.path) {
       guard let fileHandle = try? FileHandle(forUpdating: url) else { return }
