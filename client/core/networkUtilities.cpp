@@ -609,6 +609,46 @@ DefaultRoute NetworkUtilities::getDefaultRoute()
 #endif
 }
 
+bool NetworkUtilities::isTunnelAddressReady(const QString &interfaceName, const QString &address, QString &reason)
+{
+#ifdef Q_OS_WIN
+    MIB_UNICASTIPADDRESS_ROW row;
+    InitializeUnicastIpAddressEntry(&row);
+    if (ConvertInterfaceAliasToLuid(reinterpret_cast<const wchar_t *>(interfaceName.utf16()), &row.InterfaceLuid) != NO_ERROR) {
+        reason = QStringLiteral("no interface");
+        return false;
+    }
+    const quint32 ip = QHostAddress(address).toIPv4Address();
+    row.Address.Ipv4.sin_family = AF_INET;
+    row.Address.Ipv4.sin_addr.s_addr = qToBigEndian(ip);
+    if (GetUnicastIpAddressEntry(&row) != NO_ERROR) {
+        reason = QStringLiteral("no address");
+        return false;
+    }
+    if (row.DadState != IpDadStatePreferred) {
+        reason = QStringLiteral("the address is not usable, DAD state %1").arg(static_cast<int>(row.DadState));
+        return false;
+    }
+
+    // the service looks for the interface of a route by the route to its gateway, which is this address
+    bool hasRoute = false;
+    visitRoutes([&](const MIB_IPFORWARD_ROW2 &route) {
+        hasRoute = route.InterfaceLuid.Value == row.InterfaceLuid.Value && route.DestinationPrefix.PrefixLength == 32
+                && qFromBigEndian<quint32>(route.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr) == ip;
+        return hasRoute;
+    });
+    if (!hasRoute) {
+        reason = QStringLiteral("no route to the address");
+    }
+    return hasRoute;
+#else
+    Q_UNUSED(interfaceName);
+    Q_UNUSED(address);
+    Q_UNUSED(reason);
+    return false;
+#endif
+}
+
 bool NetworkUtilities::hasHostRoute(const QString &address, const QString &gateway)
 {
     bool found = false;

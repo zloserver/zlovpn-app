@@ -12,13 +12,51 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
+#include <QTcpSocket>
 
 namespace {
+constexpr int kReadinessCheckInterval = 25;
+constexpr int kXrayStartLimit = 1000;
+constexpr int kTunStartLimitWindows = 8000;
+constexpr int kTunStartLimitMac = 5000;
 constexpr int kNetworkCheckInterval = 1000;
 constexpr int kRestartDelay = 1000;
 constexpr int kMaxRestartDelay = 10000;
 constexpr int kFirstTrafficReport = 30 * 1000;
 constexpr int kTrafficReportInterval = 5 * 60 * 1000;
+
+// Blocks until the condition holds. After the limit the connection goes on anyway: these used to be fixed delays of that
+// length, so it's no worse than with them
+template <typename Condition>
+void waitUntilReady(const QString &what, int limit, Condition isReady) {
+    QElapsedTimer timer;
+    timer.start();
+    QString reason;
+    while (!isReady(reason)) {
+        const qint64 left = limit - timer.elapsed();
+        if (left <= 0) {
+            qWarning().noquote() << "Connecting:" << what << "is not ready after" << timer.elapsed()
+                                 << "ms, going on without it:" << reason;
+            return;
+        }
+        QThread::msleep(qMin<qint64>(left, kReadinessCheckInterval));
+    }
+    qInfo().noquote() << "Connecting:" << what << "is ready in" << timer.elapsed() << "ms";
+}
+
+bool acceptsConnections(int localPort, QString &reason) {
+    QTcpSocket socket;
+    socket.setProxy(QNetworkProxy::NoProxy);
+    socket.connectToHost(QHostAddress(QHostAddress::LocalHost), static_cast<quint16>(localPort));
+    // Windows keeps retrying a closed port for a couple of seconds before it reports a failure
+    const bool connected = socket.waitForConnected(50);
+    if (!connected) {
+        reason = socket.errorString();
+    }
+    socket.abort();
+    return connected;
+}
 
 bool includesPort(const QJsonValue &value, int port) {
     if (value.isDouble()) {
@@ -174,7 +212,8 @@ XrayProtocol::XrayProtocol(const QJsonObject &configuration, QObject *parent) : 
     m_tun2SocksRestartTimer.setSingleShot(true);
     connect(&m_tun2SocksRestartTimer, &QTimer::timeout, this, [this]() {
         qInfo() << "Restarting tun2socks";
-        m_t2sProcess->start();
+        m_connectTimer.start();
+        launchTun2Socks();
     });
     connect(&m_trafficLogTimer, &QTimer::timeout, this, [this]() {
         m_trafficLog.report();
@@ -189,6 +228,7 @@ XrayProtocol::~XrayProtocol() {
 }
 
 ErrorCode XrayProtocol::start() {
+    m_connectTimer.start();
     const QString xrayPath = Utils::xrayPath();
     qDebug().noquote() << "XrayProtocol xrayPath():" << xrayPath;
 
@@ -211,6 +251,8 @@ ErrorCode XrayProtocol::start() {
 
     // left by a crashed app: it holds the port
     Utils::killProcessByName(xrayPath);
+    QString unused;
+    const bool portTaken = acceptsConnections(m_localPort, unused);
 
     m_xrayProcess.setProcessChannelMode(QProcess::MergedChannels);
 
@@ -233,8 +275,18 @@ ErrorCode XrayProtocol::start() {
         return errorCode;
     }
 
+    qInfo() << "Connecting: the Xray process has started in" << m_connectTimer.elapsed() << "ms";
+
     setConnectionState(Vpn::ConnectionState::Connecting);
-    QThread::msleep(1000);
+    if (portTaken) {
+        // the check would take that program for Xray, and Xray needs the time to report the failure
+        qWarning() << "Connecting: another program listens at port" << m_localPort;
+        QThread::msleep(kXrayStartLimit);
+    } else {
+        // tun2socks sends everything there
+        waitUntilReady("Xray", kXrayStartLimit,
+                       [this](QString &reason) { return acceptsConnections(m_localPort, reason); });
+    }
     return startTun2Sock();
 }
 
@@ -437,8 +489,13 @@ QList<QHostAddress> XrayProtocol::tunnelDns() const {
              QHostAddress(m_configData.value(config_key::dns2).toString()) };
 }
 
-ErrorCode XrayProtocol::startTun2Sock() {
+void XrayProtocol::launchTun2Socks() {
+    m_tun2SocksTimer.start();
     m_t2sProcess->start();
+}
+
+ErrorCode XrayProtocol::startTun2Sock() {
+    launchTun2Socks();
 
 #ifdef Q_OS_WIN
     m_configData.insert("inetAdapterIndex", NetworkUtilities::AdapterIndexTo(QHostAddress(m_remoteAddress)));
@@ -453,15 +510,25 @@ ErrorCode XrayProtocol::startTun2Sock() {
     connect(m_t2sProcess.data(), &IpcProcessTun2SocksReplica::setConnectionState, this, [&](int vpnState) {
         qDebug() << "PrivilegedProcess setConnectionState " << vpnState;
         if (vpnState == Vpn::ConnectionState::Connected) {
+            qInfo() << "Connecting: tun2socks has created the TUN in" << m_tun2SocksTimer.elapsed() << "ms";
             setConnectionState(Vpn::ConnectionState::Connecting);
             const QList<QHostAddress> dnsAddr = tunnelDns();
 #ifdef Q_OS_WIN
-            QThread::msleep(8000);
+            // tun2socks starts netsh to set the address only after it has reported the TUN, and then Windows checks the
+            // address. The routes and the kill switch below are tied to the interface by this address
+            waitUntilReady("the TUN", kTunStartLimitWindows, [](QString &reason) {
+                return NetworkUtilities::isTunnelAddressReady("tun3", amnezia::protocols::xray::defaultLocalAddr, reason);
+            });
 #endif
 #ifdef Q_OS_MACOS
-            QThread::msleep(5000);
-            IpcClient::Interface()->createTun("utun22", amnezia::protocols::xray::defaultLocalAddr);
-            IpcClient::Interface()->updateResolvers("utun22", dnsAddr);
+            // here the address is set by createTun, it needs only the interface. The service takes the calls in order
+            waitUntilReady("the TUN", kTunStartLimitMac, [](QString &reason) {
+                reason = "no interface";
+                return QNetworkInterface::interfaceIndexFromName("utun22") != 0;
+            });
+            IpcClient::logWhenDone("the address of the TUN",
+                                   IpcClient::Interface()->createTun("utun22", amnezia::protocols::xray::defaultLocalAddr));
+            IpcClient::logWhenDone("DNS", IpcClient::Interface()->updateResolvers("utun22", dnsAddr));
 #endif
 #ifdef Q_OS_LINUX
             QThread::msleep(1000);
@@ -473,31 +540,42 @@ ErrorCode XrayProtocol::startTun2Sock() {
             if (isKillSwitchEnabled()) {
                 m_configData.insert("vpnServer", m_remoteAddress);
                 m_configData.insert("xrayDirect", m_xrayDirect);
-                IpcClient::Interface()->enableKillSwitch(m_configData, 0);
+                IpcClient::logWhenDone("the kill switch", IpcClient::Interface()->enableKillSwitch(m_configData, 0));
             }
 #endif
             if (m_routeMode == 0) {
-                IpcClient::Interface()->routeAddList(m_routeGateway, QStringList() << m_remoteAddress, true);
-                IpcClient::Interface()->routeAddList(m_vpnGateway, NetworkUtilities::allTrafficRoutes(), false);
+                IpcClient::logWhenDone("the route to the server",
+                                       IpcClient::Interface()->routeAddList(m_routeGateway, QStringList() << m_remoteAddress, true));
+                const QStringList &routes = NetworkUtilities::allTrafficRoutes();
+                IpcClient::logWhenDone("the routes to the TUN",
+                                       IpcClient::Interface()->routeAddList(m_vpnGateway, routes, false), routes.size());
             }
             IpcClient::Interface()->StopRoutingIpv6();
 #ifdef Q_OS_WIN
-            IpcClient::Interface()->updateResolvers("tun3", dnsAddr);
+            IpcClient::logWhenDone("DNS", IpcClient::Interface()->updateResolvers("tun3", dnsAddr));
+            bool hasTun = false;
             QList<QNetworkInterface> netInterfaces = QNetworkInterface::allInterfaces();
             for (int i = 0; i < netInterfaces.size(); i++) {
                 for (int j = 0; j < netInterfaces.at(i).addressEntries().size(); j++) {
                     // killSwitch toggle
                     if (m_vpnLocalAddress == netInterfaces.at(i).addressEntries().at(j).ip().toString()) {
+                        hasTun = true;
                         if (isKillSwitchEnabled()) {
-                            IpcClient::Interface()->enableKillSwitch(QJsonObject { { "xrayDirect", m_xrayDirect } },
-                                                                     netInterfaces.at(i).index());
+                            IpcClient::logWhenDone("the kill switch",
+                                                   IpcClient::Interface()->enableKillSwitch(
+                                                           QJsonObject { { "xrayDirect", m_xrayDirect } },
+                                                           netInterfaces.at(i).index()));
                         }
                         m_configData.insert("vpnAdapterIndex", netInterfaces.at(i).index());
                         m_configData.insert("vpnGateway", m_vpnGateway);
                         m_configData.insert("vpnServer", m_remoteAddress);
-                        IpcClient::Interface()->enablePeerTraffic(m_configData);
+                        IpcClient::logWhenDone("the split tunneling of apps",
+                                               IpcClient::Interface()->enablePeerTraffic(m_configData));
                     }
                 }
+            }
+            if (!hasTun) {
+                qWarning() << "Connecting: no interface has the address of the TUN, the kill switch is not set";
             }
 #endif
             m_established = true;
@@ -511,6 +589,7 @@ ErrorCode XrayProtocol::startTun2Sock() {
             }
 #endif
             if (m_xrayProcess.state() == QProcess::Running) {
+                qInfo() << "Connecting: connected in" << m_connectTimer.elapsed() << "ms";
                 setConnectionState(Vpn::ConnectionState::Connected);
             }
         }

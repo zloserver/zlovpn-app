@@ -1,5 +1,7 @@
 #include "ipcclient.h"
+#include <QElapsedTimer>
 #include <QRemoteObjectNode>
+#include <QRemoteObjectPendingCallWatcher>
 #include <QUuid>
 
 IpcClientEvents *IpcClientEvents::m_instance = nullptr;
@@ -56,6 +58,27 @@ QSharedPointer<IpcProcessTun2SocksReplica> IpcClient::InterfaceTun2Socks() {
     if (!Instance())
         return nullptr;
     return Instance()->m_Tun2SocksClient;
+}
+
+void IpcClient::logWhenDone(const QString &step, const QRemoteObjectPendingCall &call, qsizetype expected) {
+    // The service takes the calls one by one, so this one begins when the previous one is over. The time of the calls
+    // that aren't logged goes to the next one that is
+    static QElapsedTimer previousDone;
+    QElapsedTimer sent;
+    sent.start();
+
+    auto *watcher = new QRemoteObjectPendingCallWatcher(call, Instance());
+    connect(watcher, &QRemoteObjectPendingCallWatcher::finished, watcher, [step, expected, sent, watcher]() {
+        const qint64 duration = previousDone.isValid() ? qMin(sent.elapsed(), previousDone.elapsed()) : sent.elapsed();
+        previousDone.start();
+        if (watcher->error() != QRemoteObjectPendingCall::NoError || watcher->returnValue().toInt() < expected) {
+            qWarning().noquote() << "Connecting: the service has failed:" << step << watcher->returnValue().toInt() << "of"
+                                 << expected << "in" << duration << "ms";
+        } else {
+            qInfo().noquote() << "Connecting:" << step << "done in" << duration << "ms";
+        }
+        watcher->deleteLater();
+    });
 }
 
 bool IpcClient::init(IpcClient *instance) {

@@ -8,6 +8,7 @@
 #include "core/xrayTrafficLog.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QTemporaryFile>
 #include <QTimer>
 
@@ -44,6 +45,7 @@ private:
     void stopXrayProcess();
     void restartXray();
     void scheduleXrayRestart();
+    void launchTun2Socks();
 
     void checkNetwork();
     void moveToNetwork(const DefaultRoute &route);
@@ -86,6 +88,10 @@ private:
     int m_xrayRestarts = 0;
     QTimer m_xrayRestartTimer;
     QTimer m_tun2SocksRestartTimer;
+
+    // for the log
+    QElapsedTimer m_connectTimer;
+    QElapsedTimer m_tun2SocksTimer;
 };
 
 #endif // XRAYPROTOCOL_H

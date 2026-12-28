@@ -102,13 +102,22 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state) {
                         // gateway, and add the routes around the TUN first
                         const DefaultRoute physical = NetworkUtilities::getDefaultRoute();
                         const QString gateway = physical.isValid() ? physical.gateway : m_vpnProtocol->routeGateway();
-                        IpcClient::Interface()->routeAddList(gateway, QStringList() << remoteAddress(), !physical.isValid());
-                        if (m_localNetworksRouted)
-                            IpcClient::Interface()->routeAddList(gateway, SplitTunnelPolicy::localUnicastNetworks(),
-                                                                 !physical.isValid());
+                        IpcClient::logWhenDone("the route to the server",
+                                               IpcClient::Interface()->routeAddList(
+                                                       gateway, QStringList() << remoteAddress(), !physical.isValid()));
+                        if (m_localNetworksRouted) {
+                            const QStringList &networks = SplitTunnelPolicy::localUnicastNetworks();
+                            IpcClient::logWhenDone(
+                                    "the routes to local networks",
+                                    IpcClient::Interface()->routeAddList(gateway, networks, !physical.isValid()),
+                                    networks.size());
+                        }
 
-                        IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(),
-                                                             NetworkUtilities::allTrafficRoutes(), false);
+                        const QStringList &routes = NetworkUtilities::allTrafficRoutes();
+                        IpcClient::logWhenDone(
+                                "the routes to the TUN",
+                                IpcClient::Interface()->routeAddList(m_vpnProtocol->vpnGateway(), routes, false),
+                                routes.size());
 
                         if (userSitesExcluded)
                             addSitesRoutes(m_vpnProtocol->routeGateway(), Settings::VpnAllExceptSites);
