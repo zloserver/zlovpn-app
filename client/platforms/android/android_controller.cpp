@@ -96,6 +96,7 @@ bool AndroidController::initialize()
         {"onNotificationStateChanged", "()V", reinterpret_cast<void *>(onNotificationStateChanged)},
         {"onVpnStateChanged", "(I)V", reinterpret_cast<void *>(onVpnStateChanged)},
         {"onStatisticsUpdate", "(JJ)V", reinterpret_cast<void *>(onStatisticsUpdate)},
+        {"onServerChecked", "(Ljava/lang/String;I)V", reinterpret_cast<void *>(onServerChecked)},
         {"onFileOpened", "(Ljava/lang/String;)V", reinterpret_cast<void *>(onFileOpened)},
         {"onConfigImported", "(Ljava/lang/String;)V", reinterpret_cast<void *>(onConfigImported)},
         {"onAuthResult", "(Z)V", reinterpret_cast<void *>(onAuthResult)},
@@ -484,6 +485,15 @@ void AndroidController::onStatisticsUpdate(JNIEnv *env, jobject thiz, jlong rxBy
     Q_UNUSED(thiz);
 
     emit AndroidController::instance()->statisticsUpdated((quint64) rxBytes, (quint64) txBytes);
+}
+
+// static
+void AndroidController::onServerChecked(JNIEnv *env, jobject thiz, jstring serverId, jint stateCode)
+{
+    Q_UNUSED(thiz);
+
+    emit AndroidController::instance()->serverChecked(AndroidUtils::convertJString(env, serverId),
+                                                      ServerCheck::fromCode(stateCode));
 }
 
 // static

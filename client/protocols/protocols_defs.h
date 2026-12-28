@@ -12,6 +12,7 @@ namespace amnezia
 
         // Json config strings
         constexpr char hostName[] = "hostName";
+        constexpr char serverId[] = "serverId";
         constexpr char userName[] = "userName";
         constexpr char password[] = "password";
         constexpr char port[] = "port";

@@ -4,6 +4,7 @@
 #include <QJniObject>
 #include <QPixmap>
 
+#include "core/serverCheck.h"
 #include "protocols/vpnprotocol.h"
 
 using namespace amnezia;
@@ -66,6 +67,7 @@ signals:
     void notificationStateChanged();
     void vpnStateChanged(ConnectionState state);
     void statisticsUpdated(quint64 rxBytes, quint64 txBytes);
+    void serverChecked(const QString &serverId, ServerCheck::State state);
     void fileOpened(QString uri);
     void configImported(QString config);
     void importConfigFromOutside(QString config);
@@ -95,6 +97,7 @@ private:
     static void onNotificationStateChanged(JNIEnv *env, jobject thiz);
     static void onVpnStateChanged(JNIEnv *env, jobject thiz, jint stateCode);
     static void onStatisticsUpdate(JNIEnv *env, jobject thiz, jlong rxBytes, jlong txBytes);
+    static void onServerChecked(JNIEnv *env, jobject thiz, jstring serverId, jint stateCode);
     static void onConfigImported(JNIEnv *env, jobject thiz, jstring data);
     static void onFileOpened(JNIEnv *env, jobject thiz, jstring uri);
     static void onAuthResult(JNIEnv *env, jobject thiz, jboolean result);

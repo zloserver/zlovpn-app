@@ -306,6 +306,36 @@ QJsonObject applyOnlyUserSites(QJsonObject xrayConfig, const UserSites &sites, c
     return xrayConfig;
 }
 
+QJsonObject routeServerCheck(QJsonObject xrayConfig) {
+    QJsonObject routing = xrayConfig.value(QStringLiteral("routing")).toObject();
+    QJsonArray rules = routing.value(QStringLiteral("rules")).toArray();
+    QJsonArray outbounds = xrayConfig.value(QStringLiteral("outbounds")).toArray();
+    // without rules everything goes to the first outbound, and that is the server
+    if (rules.isEmpty() || outbounds.isEmpty() || isDirectOutbound(outbounds.at(0).toObject()))
+        return xrayConfig;
+
+    QJsonObject proxyOutbound = outbounds.at(0).toObject();
+    QString tag = proxyOutbound.value(QStringLiteral("tag")).toString();
+    if (tag.isEmpty()) {
+        tag = QStringLiteral("proxy");
+        proxyOutbound.insert(QStringLiteral("tag"), tag);
+        outbounds.replace(0, proxyOutbound);
+        xrayConfig.insert(QStringLiteral("outbounds"), outbounds);
+    }
+
+    // keep synchronized with the test sites in ServerCheck.swift and ServerCheck.kt
+    rules.prepend(QJsonObject{
+        {QStringLiteral("type"), QStringLiteral("field")},
+        {QStringLiteral("domain"), QJsonArray{QStringLiteral("full:www.gstatic.com"), QStringLiteral("full:cp.cloudflare.com")}},
+        {QStringLiteral("port"), QStringLiteral("80")},
+        {QStringLiteral("network"), QStringLiteral("tcp")},
+        {QStringLiteral("outboundTag"), tag},
+    });
+    routing.insert(QStringLiteral("rules"), rules);
+    xrayConfig.insert(QStringLiteral("routing"), routing);
+    return xrayConfig;
+}
+
 bool hasDirectOutbound(const QJsonObject &xrayConfig) {
     const QJsonArray outbounds = xrayConfig.value(QStringLiteral("outbounds")).toArray();
     return std::any_of(outbounds.begin(), outbounds.end(),

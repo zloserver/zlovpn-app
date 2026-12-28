@@ -23,6 +23,7 @@ struct Constants {
   static let kActionStop = "stop"
   static let kActionGetTunnelId = "getTunnelId"
   static let kActionStatus = "status"
+  static let kActionServerCheck = "serverCheck"
   static let kActionIsServerReachable = "isServerReachable"
   static let kMessageKeyAction = "action"
   static let kMessageKeyTunnelId = "tunnelId"
@@ -50,6 +51,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     var xrayNetworkMonitor: XrayNetworkMonitor?
     // what Xray was started with, to write it again on a restart
     var xrayConfigData: Data?
+    var serverCheck: ServerCheck?
     // changes with every start and stop, so that tun2socks of a stopped tunnel isn't started again
     let xrayRun = XrayRun()
 
@@ -83,6 +85,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
           // comes every second while the app is open, not for the log
           handleStatusAppMessage(messageData,
                                  completionHandler: completionHandler)
+      } else if action == Constants.kActionServerCheck {
+          // the same
+          completionHandler(serverCheck.flatMap { try? JSONSerialization.data(withJSONObject: $0.report) })
       } else {
           neLog(.info, title: "App said: ", message: text)
           completionHandler(nil)

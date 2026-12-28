@@ -12,6 +12,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipFile
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import com.zloserver.vpn.util.Log
 import com.zloserver.vpn.util.net.InetNetwork
 import org.json.JSONObject
@@ -27,6 +28,8 @@ private const val SPLIT_TUNNEL_EXCLUDE = 2
 abstract class Protocol {
 
     abstract val statistics: Statistics
+    /** Changes only in the protocols that check the server */
+    open val serverCheck: StateFlow<ServerCheckResult> = MutableStateFlow(ServerCheckResult())
     protected lateinit var context: Context
     protected lateinit var state: MutableStateFlow<ProtocolState>
     protected lateinit var onError: (String) -> Unit

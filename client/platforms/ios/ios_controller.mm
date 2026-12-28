@@ -18,6 +18,7 @@ const char* Action::restart = "restart";
 const char* Action::stop = "stop";
 const char* Action::getTunnelId = "getTunnelId";
 const char* Action::getStatus = "status";
+const char* Action::getServerCheck = "serverCheck";
 
 const char* MessageKey::action = "action";
 const char* MessageKey::tunnelId = "tunnelId";
@@ -462,6 +463,19 @@ void IosController::checkStatus()
     });
 }
 
+void IosController::askServerCheck()
+{
+    NSDictionary *message = @{[NSString stringWithUTF8String:MessageKey::action]: [NSString stringWithUTF8String:Action::getServerCheck]};
+    sendVpnExtensionMessage(message, [this](NSDictionary *response) {
+        NSNumber *state = response[@"state"];
+        NSString *server = response[@"server"];
+        // protocols without the check don't answer
+        if ([state isKindOfClass:[NSNumber class]] && [server isKindOfClass:[NSString class]]) {
+            emit serverChecked(QString::fromNSString(server), ServerCheck::fromCode(state.intValue));
+        }
+    });
+}
+
 void IosController::vpnStatusDidChange(void *pNotification)
 {
     NETunnelProviderSession *session = (NETunnelProviderSession *)pNotification;
@@ -756,6 +770,7 @@ bool IosController::setupXray()
     // split tunneling of this connection, "Exclude local networks" included (docs: design.md, section 8)
     finalConfig.insert(config_key::splitTunnelType, m_rawConfig[config_key::splitTunnelType]);
     finalConfig.insert(config_key::splitTunnelSites, m_rawConfig[config_key::splitTunnelSites]);
+    finalConfig.insert(config_key::serverId, m_rawConfig[config_key::serverId]);
 
     QJsonDocument finalConfigDoc(finalConfig);
     QString finalConfigStr(finalConfigDoc.toJson(QJsonDocument::Compact));
@@ -774,6 +789,7 @@ bool IosController::setupSSXray()
     finalConfig.insert(config_key::dns1, m_rawConfig[config_key::dns1]);
     finalConfig.insert(config_key::dns2, m_rawConfig[config_key::dns2]);
     finalConfig.insert(config_key::config, ssXrayConfigStr);
+    finalConfig.insert(config_key::serverId, m_rawConfig[config_key::serverId]);
 
     QJsonDocument finalConfigDoc(finalConfig);
     QString finalConfigStr(finalConfigDoc.toJson(QJsonDocument::Compact));

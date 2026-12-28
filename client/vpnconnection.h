@@ -8,6 +8,7 @@
 #include <QTimer>
 
 #include "core/defs.h"
+#include "core/serverCheck.h"
 #include "protocols/vpnprotocol.h"
 #include "settings.h"
 
@@ -65,6 +66,8 @@ signals:
     void splitTunnelingFailed();
     // "ZloVPN exclusions" can't work in this connection, it goes on without them
     void providerRoutingUnavailable();
+    // only on mobile platforms and with Xray; may repeat the same state
+    void serverChecked(const QString &serverId, ServerCheck::State state);
 
     void serviceIsNotReady();
 

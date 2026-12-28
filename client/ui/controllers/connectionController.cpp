@@ -24,6 +24,8 @@ namespace {
     constexpr int CONNECTING_TIMEOUT_MS = 60000;
     // a connection that lives less is brought back with a growing delay
     constexpr int STABLE_CONNECTION_MS = 60000;
+    // the tunnel gives up on a server in about 35 seconds; without any result by this time there is nothing to wait for
+    constexpr int SERVER_CHECK_TIMEOUT_MS = 60000;
     // how long to wait for the API when there are saved configs to connect with
     constexpr int API_ANSWER_TIMEOUT_MS = 7000;
 }
@@ -53,6 +55,7 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
         m_routingProfileController->onProviderRoutingUnavailable();
         emit connectionNoticeOccurred(tr("Failed to turn on ZloVPN exclusions, connecting without them"));
     });
+    connect(m_vpnConnection.get(), &VpnConnection::serverChecked, this, &ConnectionController::onServerChecked);
     connect(m_vpnConnection.get(), &VpnConnection::splitTunnelingFailed, this, [this]() {
         qWarning() << "The VPN is turned off: split tunneling by apps can't be started";
         emit splitTunnelingFailed();
@@ -114,6 +117,14 @@ ConnectionController::ConnectionController(const QSharedPointer<ImportController
     connect(&m_connectingTimer, &QTimer::timeout, this, [this]() {
         qWarning() << "Auto reconnect: no result of connecting in" << CONNECTING_TIMEOUT_MS / 1000 << "s";
         emit m_vpnConnection->connectionStateChanged(Vpn::ConnectionState::Disconnected);
+    });
+
+    m_serverCheckTimer.setSingleShot(true);
+    m_serverCheckTimer.setInterval(SERVER_CHECK_TIMEOUT_MS);
+    connect(&m_serverCheckTimer, &QTimer::timeout, this, [this]() {
+        qWarning() << "Server check: no result from the tunnel in" << SERVER_CHECK_TIMEOUT_MS / 1000 << "s";
+        m_connectionStateText = connectedStateText();
+        emit connectionStateChanged();
     });
 
     m_state = Vpn::ConnectionState::Disconnected;
@@ -420,6 +431,52 @@ void ConnectionController::clearPendingConfig() {
     m_pendingRoutingProfileRef.reset();
     m_pendingAppliedProfile.reset();
     m_pendingInlineFallback = false;
+    m_isPendingServerChecked = false;
+}
+
+void ConnectionController::onServerChecked(const QString &serverId, ServerCheck::State state) {
+    // a late answer about the previous connection must not vouch for the server of this one
+    if (!m_pendingUrl.isEmpty() ? serverId != m_pendingServerId : m_activeConfig && serverId != m_activeConfig->serverId)
+        return;
+    if (state == m_serverCheck)
+        return;
+    m_serverCheck = state;
+    if (state != ServerCheck::State::Unknown && state != ServerCheck::State::Checking)
+        m_serverCheckTimer.stop();
+
+    if (state == ServerCheck::State::NoAnswer)
+        qWarning() << "Server check:" << serverId << state;
+    else
+        qInfo() << "Server check:" << serverId << state;
+
+    if (m_pendingUrl.isEmpty() && m_activeConfig && m_activeConfig->isServerChecked) {
+        if (state == ServerCheck::State::Answered)
+            rememberConnectedServer();
+        else if (state == ServerCheck::State::NoAnswer)
+            m_authController->configCache().moveServerToEnd(m_activeConfig->regionId, m_activeConfig->cacheUrl);
+    }
+
+    if (m_state == Vpn::ConnectionState::Connected) {
+        m_connectionStateText = connectedStateText();
+        emit connectionStateChanged();
+    }
+}
+
+void ConnectionController::rememberConnectedServer() {
+    m_authController->configCache().rememberServer(m_activeConfig->regionId, m_activeConfig->cacheUrl,
+                                                   m_activeConfig->serverId, m_activeConfig->routingProfileRef);
+    qInfo() << "Saved config of" << m_activeConfig->serverId << "for region" << m_activeConfig->regionId;
+}
+
+QString ConnectionController::connectedStateText() const {
+    switch (m_serverCheck) {
+        case ServerCheck::State::NoAnswer: return tr("The server doesn't answer");
+        case ServerCheck::State::NoInternet: return tr("No internet");
+        case ServerCheck::State::Answered: return tr("Connected");
+        case ServerCheck::State::Unknown:
+        case ServerCheck::State::Checking: break;
+    }
+    return m_serverCheckTimer.isActive() ? tr("Checking the server...") : tr("Connected");
 }
 
 bool ConnectionController::isAutoReconnecting() const { return m_isAutoReconnecting; }
@@ -507,19 +564,27 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
         amnApp->resetNetworkConnections();
     m_state = state;
 
+    // Moving to another network ("Reconnecting") doesn't make the server unknown. The result may come before "Connected"
+    if (state != Vpn::ConnectionState::Connected && state != Vpn::ConnectionState::Reconnecting) {
+        m_serverCheck = ServerCheck::State::Unknown;
+        m_serverCheckTimer.stop();
+    }
+
     m_isConnected = false;
     m_connectionStateText = tr("Connecting...");
     switch (state) {
         case Vpn::ConnectionState::Connected: {
-            // the config worked: remember it for connecting without the API
             if (!m_pendingUrl.isEmpty()) {
                 m_activeConfig = ActiveConfig { m_pendingRegionId, m_pendingUrl, m_pendingConnectUrl, m_pendingServerId,
                                                 m_pendingRoutingProfileRef, m_pendingAppliedProfile,
-                                                m_pendingInlineFallback };
-                m_authController->configCache().rememberServer(m_pendingRegionId, m_pendingUrl, m_pendingServerId,
-                                                               m_pendingRoutingProfileRef);
-                qInfo() << "Saved config of" << ConfigCache::hostOf(m_pendingUrl) << "for region" << m_pendingRegionId;
+                                                m_pendingInlineFallback, m_isPendingServerChecked };
                 clearPendingConfig();
+                // Remember the config for connecting without the API once it is known to work. Where nobody checks that,
+                // "connected" has to be enough
+                if (!m_activeConfig->isServerChecked || m_serverCheck == ServerCheck::State::Answered)
+                    rememberConnectedServer();
+                else
+                    m_serverCheckTimer.start();
             }
             m_cachedCandidates.clear();
             if (m_isAutoReconnecting)
@@ -530,7 +595,7 @@ void ConnectionController::onConnectionStateChanged(Vpn::ConnectionState state, 
             m_connectedTimer.start();
             m_isConnectionInProgress = false;
             m_isConnected = true;
-            m_connectionStateText = tr("Connected");
+            m_connectionStateText = connectedStateText();
             break;
         }
         case Vpn::ConnectionState::Connecting: {
@@ -727,6 +792,11 @@ void ConnectionController::continueConnection() {
         }
         vpnConfiguration.insert(activeXrayKey, xrayData);
     }
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    m_isPendingServerChecked = !activeXrayKey.isEmpty();
+#endif
+    // the log of the tunnel names the server by it, not by its address
+    vpnConfiguration.insert(config_key::serverId, m_pendingServerId);
 
     m_routingProfileController->onConnectionStarting(m_pendingRoutingProfileRef, actualAppliedProfile,
                                                      actualInlineFallback);

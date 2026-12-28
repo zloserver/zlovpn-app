@@ -90,6 +90,10 @@ private:
     void continueConnection();
 
     void startConnection();
+    void onServerChecked(const QString &serverId, ServerCheck::State state);
+    void rememberConnectedServer();
+    QString connectedStateText() const;
+
     bool isUnexpectedStop(Vpn::ConnectionState state) const;
     void scheduleAutoReconnect();
     void autoReconnect();
@@ -129,7 +133,7 @@ private:
     int m_apiAttempts = 0;
     quint64 m_connectionAttemptId = 0;
     bool m_reconnectPending = false;
-    // the config being connected, saved to ConfigCache once the VPN is up
+    // the config being connected, becomes m_activeConfig once the VPN is up
     QString m_pendingRegionId;
     QString m_pendingUrl;
     QString m_pendingServerId;
@@ -140,7 +144,8 @@ private:
     QString m_cachedRegionId;
     QList<ConfigCache::Server> m_cachedCandidates;
 
-    // Bringing the VPN back on desktop. On mobile platforms the system or the VPN service does it, with the app closed too
+    // Connected to by this run of the app. On desktop also used to bring the VPN back. On mobile platforms the system or the
+    // VPN service does that, with the app closed too
     struct ActiveConfig {
         QString regionId;
         QString cacheUrl;
@@ -149,8 +154,11 @@ private:
         std::optional<RoutingProfileRef> routingProfileRef;
         std::optional<RoutingProfile> appliedProfile;
         bool inlineFallback = false;
+        // the tunnel checks whether the server answers, and the config is saved to ConfigCache only after that
+        bool isServerChecked = false;
     };
     QString m_pendingConnectUrl;
+    bool m_isPendingServerChecked = false;
     // the config of the current connection, set while the user wants the VPN to be on
     std::optional<ActiveConfig> m_activeConfig;
     bool m_isAutoReconnecting = false;
@@ -158,6 +166,10 @@ private:
     QTimer m_autoReconnectTimer;
     QTimer m_connectingTimer;
     QElapsedTimer m_connectedTimer;
+
+    ServerCheck::State m_serverCheck = ServerCheck::State::Unknown;
+    // from "connected" to the first result of the check
+    QTimer m_serverCheckTimer;
 };
 
 #endif // CONNECTIONCONTROLLER_H

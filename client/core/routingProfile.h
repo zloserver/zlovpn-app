@@ -85,6 +85,10 @@ namespace XrayRouting {
     // "Only listed": the sites and DNS go through the tunnel, the rest goes directly, without the provider exclusions
     QJsonObject applyOnlyUserSites(QJsonObject xrayConfig, const UserSites &sites, const QStringList &dnsServers);
 
+    // The check of the server (core/serverCheck.h) has to go through it whatever the other rules say, or an exclusion
+    // that matches the test sites would make a dead server look alive. Call after all the other rules are added.
+    QJsonObject routeServerCheck(QJsonObject xrayConfig);
+
     // Is there a "direct" freedom outbound: its traffic leaves the tunnel
     bool hasDirectOutbound(const QJsonObject &xrayConfig);
 

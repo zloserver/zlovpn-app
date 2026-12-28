@@ -145,6 +145,7 @@ Button {
 
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.WordWrap
     }
 
     onClicked: {

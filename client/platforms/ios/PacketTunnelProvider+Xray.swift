@@ -246,6 +246,12 @@ extension PacketTunnelProvider {
                                                address: address,
                                                port: port,
                                                completionHandler: completionHandler)
+
+                    self?.serverCheck?.stop()
+                    let serverCheck = ServerCheck(serverId: xrayConfig.serverId ?? "", socksPort: UInt16(port),
+                                                  xrayConfig: jsonDict)
+                    self?.serverCheck = serverCheck
+                    serverCheck.start()
                 }
             }
         } catch {
@@ -302,6 +308,7 @@ extension PacketTunnelProvider {
             return false
         }
         xrayLog(.info, message: "Xray restarted")
+        serverCheck?.networkChanged()
         return true
     }
 
@@ -313,6 +320,8 @@ extension PacketTunnelProvider {
         xrayRun.next()
         xrayNetworkMonitor?.stop()
         xrayNetworkMonitor = nil
+        serverCheck?.stop()
+        serverCheck = nil
         Socks5Tunnel.quit()
         free(LibXrayStopXray())
         completionHandler()

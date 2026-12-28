@@ -212,6 +212,21 @@
         <source>No saved settings for server %1, connecting to another one of this region</source>
         <translation>Для сервера %1 нет сохранённых настроек, подключаемся к другому серверу региона</translation>
     </message>
+    <message>
+        <location filename="../ui/controllers/connectionController.cpp" line="0"/>
+        <source>Checking the server...</source>
+        <translation>Проверяем сервер...</translation>
+    </message>
+    <message>
+        <location filename="../ui/controllers/connectionController.cpp" line="0"/>
+        <source>The server doesn&apos;t answer</source>
+        <translation>Сервер не отвечает</translation>
+    </message>
+    <message>
+        <location filename="../ui/controllers/connectionController.cpp" line="0"/>
+        <source>No internet</source>
+        <translation>Нет интернета</translation>
+    </message>
 </context>
 <context>
     <name>ConnectionTypeSelectionDrawer</name>
