@@ -17,6 +17,8 @@ class Router : public QObject {
 public:
     static int routeAddList(const QString &gw, const QStringList &ips, bool autoDetectGateway);
     static bool clearSavedRoutes();
+    // At the start of the service: what the previous one may have left if it has crashed. Only Windows needs this
+    static void cleanUpAfterCrash();
     static int routeDeleteList(const QString &gw, const QStringList &ips);
     static void flushDns();
     static void resetIpStack();

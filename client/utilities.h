@@ -27,6 +27,7 @@ public:
     static bool initializePath(const QString &path);
 
     static bool processIsRunning(const QString &fileName, const bool fullFlag = false);
+    // with a full path only that program is killed: other VPN apps have their own xray and tun2socks
     static void killProcessByName(const QString &name);
 
     static QString openVpnExecPath();
@@ -37,6 +38,8 @@ public:
 
 #ifdef Q_OS_WIN
     static bool signalCtrl(DWORD dwProcessId, DWORD dwCtrlEvent);
+    // Windows ends the child together with this process, even if this one crashes or is killed
+    static void endWithThisProcess(qint64 processId);
 #endif
 };
 

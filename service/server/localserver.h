@@ -41,6 +41,14 @@ public:
   QRemoteObjectHost m_serverNode;
   quint64 m_connectionCount = 0;
   bool m_isRemotingEnabled = false;
+
+private:
+  void cleanupTunnel();
+#ifdef Q_OS_WIN
+  void startWatchdog();
+#endif
+
+public:
 #ifdef Q_OS_LINUX
   DaemonLocalServer server{qApp};
   LinuxDaemon daemon;

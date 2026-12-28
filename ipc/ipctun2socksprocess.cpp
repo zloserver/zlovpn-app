@@ -1,6 +1,7 @@
 #include "ipctun2socksprocess.h"
 #include "ipc.h"
 #include <QProcess>
+#include <QSignalBlocker>
 #include <QString>
 
 #include "../protocols/protocols_defs.h"
@@ -27,6 +28,12 @@ IpcProcessTun2Socks::~IpcProcessTun2Socks()
 
 void IpcProcessTun2Socks::start()
 {
+    if (m_t2sProcess->state() != QProcess::NotRunning) {
+        // the client waits for the new one, "Disconnected" of the old one would end its connection
+        const QSignalBlocker blocker(m_t2sProcess.data());
+        endProcess();
+    }
+
     const QString program = amnezia::permittedProcessPath(amnezia::PermittedProcess::Tun2Socks);
     qInfo() << "Starting tun2socks:" << program;
     m_t2sProcess->setProgram(program);
@@ -57,16 +64,23 @@ void IpcProcessTun2Socks::start()
         return;
     }
     qInfo() << "tun2socks started, PID:" << m_t2sProcess->processId();
+#ifdef Q_OS_WIN
+    // without the service nobody would remove the TUN, and all the traffic would go nowhere
+    Utils::endWithThisProcess(m_t2sProcess->processId());
+#endif
 }
 
 void IpcProcessTun2Socks::bingus() {
-    QString line = m_t2sProcess.data()->readAllStandardOutput();
-    if (line.trimmed().isEmpty()) {
-        return;
-    }
-    qDebug().noquote() << "tun2socks: " << line;
-    if (line.contains("[STACK] tun://") && line.contains("<-> socks5://127.0.0.1")) {
-        emit setConnectionState(Vpn::ConnectionState::Connected);
+    while (m_t2sProcess->canReadLine()) {
+        const QString line = m_t2sProcess->readLine();
+        // one for every connection, with the address
+        if (line.contains("[TCP]") || line.contains("[UDP]")) {
+            continue;
+        }
+        qDebug().noquote() << "tun2socks: " << line.trimmed();
+        if (line.contains("[STACK] tun://") && line.contains("<-> socks5://127.0.0.1")) {
+            emit setConnectionState(Vpn::ConnectionState::Connected);
+        }
     }
 }
 
@@ -84,6 +98,18 @@ void IpcProcessTun2Socks::bungus(int exitCode, QProcess::ExitStatus exitStatus) 
 void IpcProcessTun2Socks::stop()
 {
     qDebug() << "IpcProcessTun2Socks::stop()";
-    m_t2sProcess->close();
+    endProcess();
+}
+
+// Not QProcess::close(): that one waits forever if the process can't be ended, and the service hangs with it
+void IpcProcessTun2Socks::endProcess()
+{
+    if (m_t2sProcess->state() == QProcess::NotRunning) {
+        return;
+    }
+    m_t2sProcess->kill();
+    if (!m_t2sProcess->waitForFinished(3000)) {
+        qWarning() << "tun2socks is still running after a kill, PID:" << m_t2sProcess->processId();
+    }
 }
 #endif

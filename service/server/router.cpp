@@ -29,6 +29,12 @@ bool Router::clearSavedRoutes() {
 #endif
 }
 
+void Router::cleanUpAfterCrash() {
+#ifdef Q_OS_WIN
+    RouterWin::Instance().cleanUpAfterCrash();
+#endif
+}
+
 int Router::routeDeleteList(const QString &gw, const QStringList &ips) {
 #ifdef Q_OS_WIN
     return RouterWin::Instance().routeDeleteList(gw, ips);

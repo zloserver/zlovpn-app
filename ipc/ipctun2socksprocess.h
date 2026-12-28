@@ -39,6 +39,8 @@ public:
 signals:
 
 private:
+    void endProcess();
+
     QSharedPointer<QProcess> m_t2sProcess;
 };
 

@@ -14,6 +14,10 @@
 #include "utilities.h"
 #include "version.h"
 
+#ifdef Q_OS_WIN
+#include <tlhelp32.h>
+#endif
+
 QString Utils::getRandomString(int len)
 {
     const QString possibleCharacters("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
@@ -162,11 +166,47 @@ void Utils::killProcessByName(const QString &name)
 {
     qDebug().noquote() << "Kill process" << name;
 #ifdef Q_OS_WIN
-    QProcess::execute("taskkill", QStringList() << "/IM" << name << "/F");
+    const QString path = QDir::cleanPath(QDir::fromNativeSeparators(name));
+    const QString fileName = path.section('/', -1);
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        qWarning() << "Failed to list processes:" << GetLastError();
+        return;
+    }
+    PROCESSENTRY32W entry {};
+    entry.dwSize = sizeof(entry);
+    for (BOOL found = Process32FirstW(snapshot, &entry); found; found = Process32NextW(snapshot, &entry)) {
+        if (QString::fromWCharArray(entry.szExeFile).compare(fileName, Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        const HANDLE process =
+                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
+        if (!process) {
+            continue;
+        }
+        wchar_t image[1024];
+        DWORD length = 1024;
+        const bool isSame = path == fileName
+                || (QueryFullProcessImageNameW(process, 0, image, &length)
+                    && QDir::fromNativeSeparators(QString::fromWCharArray(image, int(length)))
+                                       .compare(path, Qt::CaseInsensitive) == 0);
+        if (isSame) {
+            qInfo() << "Killing" << fileName << entry.th32ProcessID << (TerminateProcess(process, 1) != FALSE);
+        }
+        CloseHandle(process);
+    }
+    CloseHandle(snapshot);
 #elif defined Q_OS_IOS
     return;
 #else
-    QProcess::execute(QString("pkill %1").arg(name));
+    if (name.contains('/')) {
+        // without -f only names are compared, a path never matches
+        QString pattern = name;
+        pattern.replace(QRegularExpression("([.^$*+?()\\[\\]{}|\\\\])"), "\\\\1");
+        QProcess::execute("pkill", { "-f", "^" + pattern + "( |$)" });
+    } else {
+        QProcess::execute("pkill", { name });
+    }
 #endif
 }
 
@@ -229,6 +269,32 @@ QString Utils::xrayPath()
 }
 
 #ifdef Q_OS_WIN
+void Utils::endWithThisProcess(qint64 processId)
+{
+    // closed by the system when this process is gone
+    static const HANDLE job = []() -> HANDLE {
+        const HANDLE created = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (created && !SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+            CloseHandle(created);
+            return nullptr;
+        }
+        return created;
+    }();
+
+    if (processId <= 0) {
+        return;
+    }
+    const HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(processId));
+    if (!job || !process || !AssignProcessToJobObject(job, process)) {
+        qWarning() << "Process" << processId << "may outlive this one, error" << GetLastError();
+    }
+    if (process) {
+        CloseHandle(process);
+    }
+}
+
 // Inspired from http://stackoverflow.com/a/15281070/1529139
 // and http://stackoverflow.com/q/40059902/1529139
 bool Utils::signalCtrl(DWORD dwProcessId, DWORD dwCtrlEvent)

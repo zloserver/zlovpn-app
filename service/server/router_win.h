@@ -39,6 +39,7 @@ public:
 
     int routeAddList(const QString &gw, const QStringList &ips, bool autoDetectGateway);
     bool clearSavedRoutes();
+    void cleanUpAfterCrash();
     int routeDeleteList(const QString &gw, const QStringList &ips);
     void flushDns();
     void resetIpStack();

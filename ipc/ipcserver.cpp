@@ -388,5 +388,6 @@ void IpcServer::amneziaKilled() {
     IpcServer::disableKillSwitch();
     IpcServer::StartRoutingIpv6();
     IpcServer::setLocalDomainsResolver(false);
+    IpcServer::clearSavedRoutes();
 #endif
 }

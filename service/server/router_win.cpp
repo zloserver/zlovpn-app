@@ -10,6 +10,7 @@
 
 #include <core/networkUtilities.h>
 #include <core/splitTunnelPolicy.h>
+#include <protocols/protocols_defs.h>
 
 LONG(NTAPI *NtSuspendProcess)(HANDLE ProcessHandle) = NULL;
 LONG(NTAPI *NtResumeProcess)(HANDLE ProcessHandle) = NULL;
@@ -276,6 +277,32 @@ bool RouterWin::clearSavedRoutes() {
     suspendWcmSvc(false);
 
     return true;
+}
+
+void RouterWin::cleanUpAfterCrash() {
+    // without wcmSvc Windows can't switch to another network. If it isn't suspended, resuming changes nothing
+    m_suspended = true;
+    suspendWcmSvc(false);
+    m_suspended = false;
+
+    DWORD size = 0;
+    if (GetIpForwardTable(nullptr, &size, FALSE) != ERROR_INSUFFICIENT_BUFFER)
+        return;
+    std::vector<uint8_t> data(size + 16 * sizeof(MIB_IPFORWARDROW)); // the table may grow in between
+    size = DWORD(data.size());
+    const auto table = reinterpret_cast<PMIB_IPFORWARDTABLE>(data.data());
+    if (GetIpForwardTable(table, &size, FALSE) != NO_ERROR)
+        return;
+
+    // the TUN itself is gone together with tun2socks
+    const DWORD nextHop = inet_addr(amnezia::protocols::xray::defaultLocalAddr);
+    int removed = 0;
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        if (table->table[i].dwForwardNextHop == nextHop && DeleteIpForwardEntry(&table->table[i]) == NO_ERROR)
+            ++removed;
+    }
+    if (removed > 0)
+        qWarning() << "Removed routes of a crashed service:" << removed;
 }
 
 int RouterWin::routeDeleteList(const QString &gw, const QStringList &ips) {
