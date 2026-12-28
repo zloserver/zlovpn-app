@@ -152,6 +152,10 @@ bool RouterMac::createTun(const QString &dev, const QString &subnet) {
         qDebug().noquote() << "Could not activate tun device!\n";
         return false;
     }
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        qWarning().noquote() << "Could not activate tun device:" << process.readAllStandardError();
+        return false;
+    }
     commands.clear();
 
     return true;

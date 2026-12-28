@@ -40,6 +40,9 @@ public:
     static DefaultRoute getDefaultRoute();
     // Is there a route to this very address via the gateway. macOS and Windows only.
     static bool hasHostRoute(const QString &address, const QString &gateway);
+    // Can the address of the tunnel be used, i.e. can routes go through it. Not the same as being set: Windows first
+    // checks that nobody else has it, that takes about three seconds. If not, tells why. Windows only.
+    static bool isTunnelAddressReady(const QString &interfaceName, const QString &address, QString &reason);
 
     static QRegularExpression ipAddressRegExp();
     static QRegularExpression ipAddressPortRegExp();

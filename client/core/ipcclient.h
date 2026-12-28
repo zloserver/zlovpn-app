@@ -38,6 +38,10 @@ public:
     static QSharedPointer<IpcProcessTun2SocksReplica> InterfaceTun2Socks();
     static QSharedPointer<PrivilegedProcess> CreatePrivilegedProcess();
 
+    // Doesn't wait: writes to the log how long the service took for the call, or that the call has failed, i.e. returned
+    // less than expected
+    static void logWhenDone(const QString &step, const QRemoteObjectPendingCall &call, qsizetype expected = 1);
+
     bool isSocketConnected() const;
 
 private:
