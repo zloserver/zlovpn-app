@@ -34,16 +34,14 @@ extension Log {
 
       guard let data = "\n\(description)".data(using: .utf8) else { return }
 
-      if !FileManager.default.fileExists(atPath: url.path) {
-        guard (try? "".data(using: .utf8)?.write(to: url)) != nil else { return }
-      }
+      // Lines come from several threads at once. The system appends each one whole; looking for the end of the file
+      // before writing made them overwrite each other
+      let file = Darwin.open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+      guard file >= 0 else { return }
 
-      guard let fileHandle = try? FileHandle(forUpdating: url) else { return }
+      defer { Darwin.close(file) }
 
-      defer { fileHandle.closeFile() }
-
-      guard (try? fileHandle.seekToEnd()) != nil else { return }
-      try? fileHandle.write(contentsOf: data)
+      data.withUnsafeBytes { _ = Darwin.write(file, $0.baseAddress, $0.count) }
     }
   }
 }
